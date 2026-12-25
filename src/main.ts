@@ -212,6 +212,8 @@ function settingsPage(): Child[] {
 }
 let refreshSettings: () => void = () => {};
 
+let pageBeforeSettings = '#/genres';
+
 function render(): void {
   let parts: string[];
   try { parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { parts = []; }
@@ -260,9 +262,16 @@ function render(): void {
   }
   if (page !== 'search') searchBox.value = '';
   else if (document.activeElement !== searchBox) searchBox.value = first;
-  for (const link of document.querySelectorAll<HTMLAnchorElement>('nav a, #settings-link')) {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('nav a')) {
     if (link.hash === `#/${tab}`) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
   }
+  // The gear opens Settings, and from there leads back to the page before it.
+  const inSettings = page === 'settings';
+  if (!inSettings) pageBeforeSettings = location.hash || '#/genres';
+  const gear = $<HTMLAnchorElement>('settings-link');
+  gear.href = inSettings ? pageBeforeSettings : '#/settings';
+  gear.title = gear.ariaLabel = inSettings ? 'Close settings' : 'Settings';
+  gear.classList.toggle('on', inSettings);
   view.replaceChildren(...content.filter((c): c is Node | string => !!c));
   refreshRows();
 }
