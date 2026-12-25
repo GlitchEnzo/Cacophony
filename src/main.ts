@@ -4,6 +4,7 @@ import { Db } from './db';
 import { type Album, type Artist, formatSize, formatTime, type Genre, guessDetails, Library, parseLibrary, parseSong, type Song } from './library';
 import { Player } from './player';
 import { checkLink } from './probe';
+import { lastPage, lastQueue, savePage, savePlace, saveQueue } from './session';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -212,7 +213,7 @@ function settingsPage(): Child[] {
 }
 let refreshSettings: () => void = () => {};
 
-let pageBeforeSettings = '#/genres';
+let pageBeforeSettings = lastPage() || '#/genres';
 
 function render(): void {
   let parts: string[];
@@ -267,7 +268,7 @@ function render(): void {
   }
   // The gear opens Settings, and from there leads back to the page before it.
   const inSettings = page === 'settings';
-  if (!inSettings) pageBeforeSettings = location.hash || '#/genres';
+  if (!inSettings) savePage(pageBeforeSettings = location.hash || '#/genres');
   const gear = $<HTMLAnchorElement>('settings-link');
   gear.href = inSettings ? pageBeforeSettings : '#/settings';
   gear.title = gear.ariaLabel = inSettings ? 'Close settings' : 'Settings';
@@ -325,6 +326,36 @@ function connectControls(): void {
     const target = event.target as HTMLElement;
     if (event.key === ' ' && !target.closest('input, button, a, dialog')) { event.preventDefault(); player.toggle(); }
   });
+}
+
+// ---------------------------------------------------------------- remembering the session
+
+function rememberPlace(): void {
+  const { current, index, position } = player;
+  if (current) savePlace({ id: current.id, index, time: position });
+}
+
+function rememberSession(): void {
+  let queue = player.queue;
+  let index = player.index;
+  let savedAt = 0;
+  const refresh = player.onChange;
+  player.onChange = () => {
+    refresh();
+    const moved = player.queue !== queue || player.index !== index;
+    if (player.queue !== queue) saveQueue(queue = player.queue);
+    index = player.index;
+    // Now and then while playing too, in case the browser is killed without warning.
+    if (moved || Date.now() - savedAt > 5000) { savedAt = Date.now(); rememberPlace(); }
+  };
+  window.addEventListener('pagehide', rememberPlace);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) rememberPlace(); });
+}
+
+function restoreQueue(): void {
+  if (player.current) return;
+  const last = lastQueue(library.byId);
+  if (last) void player.restore(last.songs, last.index, last.time);
 }
 
 // ---------------------------------------------------------------- adding songs
@@ -454,10 +485,15 @@ async function start(): Promise<void> {
   $<HTMLInputElement>('volume').value = String(volume);
   if (cache) cache.onChange = () => { refreshRows(); refreshSettings(); };
   connectControls();
+  rememberSession();
   connectAddDialog();
   window.addEventListener('hashchange', () => { render(); view.scrollTop = 0; });
+  // A link to a particular page wins over the last one visited.
+  if (location.hash.length < 3) history.replaceState(null, '', lastPage() || '#/genres');
   rebuild();
+  restoreQueue();
   await loadLibrary();
+  restoreQueue(); // for when there was no earlier copy of the library
 }
 
 void start();

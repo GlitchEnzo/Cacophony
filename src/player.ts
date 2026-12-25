@@ -14,6 +14,12 @@ export class Player {
   /** Goes up on every load, so a slow load can tell it has been overtaken. */
   private turn = 0;
   private failures = 0;
+  /** True once the audio element holds the current song, not the one before it. */
+  private loaded = false;
+  /** Where to start once the song's length is known. */
+  private startAt = 0;
+  /** Brought back from the last visit and not played yet. */
+  private restored = false;
 
   constructor(private readonly cache: SongCache | null) {
     const { audio } = this;
@@ -24,6 +30,10 @@ export class Player {
     audio.addEventListener('playing', () => { this.failures = 0; });
     audio.addEventListener('ended', () => void this.next());
     audio.addEventListener('error', () => void this.recover());
+    audio.addEventListener('loadedmetadata', () => {
+      if (this.startAt) audio.currentTime = this.startAt;
+      this.startAt = 0;
+    });
     for (const name of ['loadedmetadata', 'seeked', 'ratechange']) {
       audio.addEventListener(name, () => this.reportPosition());
     }
@@ -32,22 +42,39 @@ export class Player {
 
   get current(): Song | undefined { return this.queue[this.index]; }
 
+  /** Seconds into the current song. */
+  get position(): number {
+    if (!this.loaded || this.startAt) return this.startAt;
+    return this.audio.ended ? 0 : this.audio.currentTime;
+  }
+
   start(songs: Song[], index: number): Promise<void> {
     this.queue = [...songs];
     this.failures = 0;
     return this.load(index);
   }
 
+  /** Shows a queue from the last visit, paused. Nothing is saved to the device until it plays. */
+  restore(songs: Song[], index: number, seconds: number): Promise<void> {
+    this.queue = [...songs];
+    return this.load(index, seconds, false);
+  }
+
   toggle(): void {
+    if (this.audio.paused) this.resume(); else this.audio.pause();
+  }
+
+  private resume(): void {
     if (!this.current) return;
-    if (this.audio.paused) this.play(); else this.audio.pause();
+    if (this.audio.hasAttribute('src')) this.play();
+    else void this.load(this.index, this.startAt);
   }
 
   next(): Promise<void> { return this.step(1); }
 
   /** Restarts the song first, like most players, unless it has only just begun. */
   previous(): Promise<void> {
-    if (this.audio.currentTime > 3 || this.index <= 0) {
+    if (this.position > 3 || this.index <= 0) {
       this.seek(0);
       return Promise.resolve();
     }
@@ -62,6 +89,8 @@ export class Player {
 
   stop(): void {
     this.turn++;
+    this.loaded = this.restored = false;
+    this.startAt = 0;
     this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
@@ -82,11 +111,14 @@ export class Player {
     else this.onChange();
   }
 
-  private async load(index: number): Promise<void> {
+  private async load(index: number, startAt = 0, play = true): Promise<void> {
     const song = this.queue[index];
     if (!song) return;
     const turn = ++this.turn;
     this.index = index;
+    this.loaded = false;
+    this.startAt = startAt;
+    this.restored = !play;
     this.audio.pause();
     if (this.cache) this.cache.playingId = song.id;
     this.onChange();
@@ -98,20 +130,31 @@ export class Player {
     if (!saved && !navigator.onLine) {
       this.audio.removeAttribute('src');
       this.audio.load();
-      this.onProblem(`You're offline and “${song.title}” isn't saved on this device.`);
+      if (play) this.onProblem(`You're offline and “${song.title}” isn't saved on this device.`);
       this.onChange();
       return;
     }
+    this.audio.preload = play ? 'auto' : 'metadata';
     this.audio.src = saved ? this.objectUrl = URL.createObjectURL(saved) : song.url;
+    this.loaded = true;
     this.describe(song);
-    this.play();
+    if (play) {
+      this.play();
+      this.saveAhead();
+    }
     this.onChange();
+  }
 
-    const next = this.queue[index + 1];
-    this.cache?.saveSoon(next ? [song, next] : [song]);
+  private saveAhead(): void {
+    this.cache?.saveSoon(this.queue.slice(this.index, this.index + 2));
   }
 
   private play(): void {
+    if (this.restored) {
+      this.restored = false;
+      this.audio.preload = 'auto';
+      this.saveAhead();
+    }
     this.audio.play().catch((error: unknown) => {
       // NotAllowedError: the browser wants a tap first. Other failures arrive as "error" events.
       if (error instanceof DOMException && error.name === 'NotAllowedError') {
@@ -123,6 +166,15 @@ export class Player {
   private async recover(): Promise<void> {
     const song = this.current;
     if (!song || !this.audio.hasAttribute('src')) return;
+    if (this.restored) {
+      // Nobody asked for sound yet, so stay quiet. Pressing play tries again.
+      const { position } = this;
+      this.audio.removeAttribute('src');
+      this.audio.load();
+      this.loaded = false;
+      this.startAt = position;
+      return;
+    }
     if (this.fromDevice && navigator.onLine) {
       // The saved copy may be damaged, so fall back to the original.
       const turn = this.turn;
@@ -158,7 +210,7 @@ export class Player {
     const on = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
       try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* not supported here */ }
     };
-    on('play', () => { if (this.current) this.play(); });
+    on('play', () => this.resume());
     on('pause', () => this.audio.pause());
     on('nexttrack', () => void this.next());
     on('previoustrack', () => void this.previous());

@@ -39,6 +39,10 @@ Without a password, anyone who finds the address can download the music. DreamHo
 - "Keep offline" songs are never removed to make room.
 - If a file on the server changes size, the next scan makes the player fetch it again.
 
+## Picking up where you left off
+
+Opening the site again on the same device brings back the last page, the queue and the place in the song, paused until you press play. This is stored only in that browser. A link to a particular page opens that page instead.
+
 ## Songs from other places
 
 "Add song" accepts a direct link to an audio file. It can be saved only if that server sends CORS headers. Otherwise it is marked "Stream only".
@@ -52,6 +56,7 @@ Added songs live in that one browser. Use Export and Import in Settings to move 
 | `src/library.ts` | Reading, grouping and searching songs |
 | `src/cache.ts`, `src/download.worker.ts` | Saving songs and staying under the limit |
 | `src/player.ts` | Queue, playback and media keys |
+| `src/session.ts` | Remembering the page, queue and place in the song |
 | `src/probe.ts` | Checking links before adding them |
 | `src/main.ts` | The interface |
 | `src/sw.js` | Opening the app offline |
