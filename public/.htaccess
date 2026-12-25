@@ -1,0 +1,16 @@
+# Always check for a new version of these; everything in assets/ has a unique name.
+<IfModule mod_headers.c>
+  <FilesMatch "^(index\.html|sw\.js|library\.json|manifest\.webmanifest)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
+<IfModule mod_mime.c>
+  AddType audio/mpeg .mp3
+  AddType audio/mp4 .m4a
+  AddType audio/flac .flac
+  AddType audio/ogg .ogg .opus
+  AddType audio/wav .wav
+  AddType application/manifest+json .webmanifest
+</IfModule>
+# Don't list the music folders to anyone who browses to them.
+Options -Indexes

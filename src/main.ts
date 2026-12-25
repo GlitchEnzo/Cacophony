@@ -1,0 +1,454 @@
+import './style.css';
+import { type SaveResult, SongCache } from './cache';
+import { Db } from './db';
+import { type Album, type Artist, formatSize, formatTime, type Genre, guessDetails, Library, parseLibrary, parseSong, type Song } from './library';
+import { Player } from './player';
+import { checkLink } from './probe';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+type Child = Node | string | null | false;
+/** Builds an element. Text is always set as text, so song tags can never inject HTML. */
+function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children.filter((c): c is Node | string => c !== null && c !== false));
+  return el;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+const view = $('view');
+const searchBox = $<HTMLInputElement>('search');
+
+let db: Db | null = null;
+let cache: SongCache | null = null;
+let player: Player;
+let library = new Library();
+let served: Song[] = [];
+let added: Song[] = [];
+let libraryNote = '';
+
+// ---------------------------------------------------------------- messages
+
+let toastTimer = 0;
+function toast(text: string): void {
+  $('toast').textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => { $('toast').textContent = ''; }, 6000);
+}
+
+const saveProblem: Record<Exclude<SaveResult, 'saved' | 'aborted'>, string> = {
+  full: "there isn't enough room. Raise the storage limit in Settings, or stop keeping other songs.",
+  network: 'the download failed. Check your connection and try again.',
+  'not-audio': "the link didn't return an audio file.",
+};
+
+async function keepSongs(songs: Song[]): Promise<void> {
+  if (!cache) return;
+  const store = cache;
+  const results = await Promise.all(songs.map(async song => ({ song, result: await store.keep(song) })));
+  const failed = results.filter(r => r.result !== 'saved' && r.result !== 'aborted');
+  const first = failed[0];
+  if (!first) return;
+  const what = failed.length === 1 ? `“${first.song.title}”` : plural(failed.length, 'song');
+  toast(`Couldn't save ${what}: ${saveProblem[first.result as keyof typeof saveProblem]}`);
+}
+
+// ---------------------------------------------------------------- views
+
+const to = (...parts: string[]) => '#/' + parts.map(encodeURIComponent).join('/');
+
+function heading(title: string, detail: string, ...actions: Child[]): HTMLElement {
+  return h('div', { className: 'heading' },
+    h('div', {}, h('h1', {}, title), h('p', { className: 'quiet' }, detail)), ...actions);
+}
+
+function linkRow(title: string, detail: string, href: string): HTMLLIElement {
+  return h('li', {}, h('a', { className: 'open', href },
+    h('span', { className: 'title' }, title), h('span', { className: 'quiet' }, detail)));
+}
+const genreRow = (g: Genre) => linkRow(g.name, plural(g.artists.length, 'artist'), to('genre', g.name));
+const artistRow = (a: Artist) => linkRow(a.name, plural(a.albums.length, 'album'), to('artist', a.name));
+const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.length, 'song')}`, to('album', a.artist, a.name));
+
+/** The song rows on screen, refreshed in place as playback and saving progress. */
+let songRows: { song: Song; row: HTMLElement; state: HTMLElement; keep: HTMLButtonElement }[] = [];
+
+function songList(songs: Song[], numbered = false): HTMLUListElement {
+  return h('ul', {}, ...songs.map((song, index) => {
+    const state = h('span', { className: 'state' });
+    const keep = h('button', { className: 'keep', type: 'button' }, 'Keep offline');
+    keep.onclick = () => {
+      if (cache?.isPinned(song.id)) void cache.release(song.id);
+      else void keepSongs([song]);
+    };
+    const open = h('button', { className: numbered ? 'open numbered' : 'open', type: 'button' },
+      numbered && h('span', { className: 'number' }, song.track ? String(song.track) : ''),
+      h('span', { className: 'title' }, song.title),
+      h('span', { className: 'quiet' }, numbered ? song.artist : `${song.artist}, ${song.album}`));
+    open.onclick = () => void player.start(songs, index);
+    const row = h('li', {}, open, h('div', { className: 'side' }, state, keep));
+    songRows.push({ song, row, state, keep });
+    return row;
+  }));
+}
+
+function refreshRows(): void {
+  const playing = player.current?.id;
+  for (const { song, row, state, keep } of songRows) {
+    const pinned = cache?.isPinned(song.id) ?? false;
+    row.classList.toggle('playing', song.id === playing);
+    state.textContent = song.streamOnly ? 'Stream only'
+      : cache?.isSaving(song.id) ? 'Saving…'
+      : cache?.has(song.id) ? 'On this device' : '';
+    keep.hidden = !cache || !!song.streamOnly;
+    keep.setAttribute('aria-pressed', String(pinned));
+    keep.setAttribute('aria-label', `Keep ${song.title} offline`);
+    keep.textContent = pinned ? 'Kept offline' : 'Keep offline';
+  }
+}
+
+function albumPage(album: Album): Child[] {
+  const savable = album.songs.filter(s => !s.streamOnly);
+  const play = h('button', { type: 'button', className: 'primary', onclick: () => void player.start(album.songs, 0) }, 'Play album');
+  const keep = h('button', { type: 'button', onclick: () => void keepSongs(savable) }, 'Keep album offline');
+  return [
+    heading(album.name, `${album.artist}, ${plural(album.songs.length, 'song')}`, play, !!cache && savable.length > 0 && keep),
+    songList(album.songs, true),
+  ];
+}
+
+function group(title: string, rows: HTMLElement[] | HTMLUListElement): Child[] {
+  const list = Array.isArray(rows) ? h('ul', {}, ...rows) : rows;
+  return list.childElementCount ? [h('h2', { className: 'group' }, title), list] : [];
+}
+
+function searchPage(query: string): Child[] {
+  const found = library.search(query);
+  const total = found.genres.length + found.artists.length + found.albums.length + found.songs.length;
+  return [
+    heading(`Search: ${query}`, total ? plural(total, 'result') : 'Nothing matches. Try fewer or shorter words.'),
+    ...group('Genres', found.genres.map(genreRow)), ...group('Artists', found.artists.map(artistRow)),
+    ...group('Albums', found.albums.map(albumRow)), ...group('Songs', songList(found.songs)),
+  ];
+}
+
+function settingsPage(): Child[] {
+  const page: Child[] = [heading('Settings', 'Everything here applies to this browser only.')];
+
+  if (cache) {
+    const store = cache;
+    const usage = h('p');
+    const bar = h('progress', { max: store.cap, value: store.used });
+    const quota = h('p', { className: 'quiet' });
+    const cap = h('input', { type: 'number', min: '0.1', step: '0.1', value: String(store.cap / 1e9), ariaLabel: 'Storage limit in gigabytes' });
+    const protect = h('button', { type: 'button' }, 'Ask the browser to protect saved songs');
+    const protection = h('p', { className: 'quiet' });
+    const refresh = async () => {
+      usage.textContent = `${plural(store.count, 'song')} saved, using ${formatSize(store.used)} of ${formatSize(store.cap)}. ` +
+        `${formatSize(store.pinnedSize)} is kept offline.`;
+      bar.max = store.cap;
+      bar.value = store.used;
+      const { quota: total = 0, usage: used = 0 } = await navigator.storage.estimate();
+      quota.textContent = `The browser would let this site use up to about ${formatSize(total)} (${formatSize(used)} used so far).`;
+      const safe = await navigator.storage.persisted();
+      protect.hidden = safe;
+      protection.textContent = safe
+        ? 'Protected: the browser won’t remove saved songs when the disk gets full.'
+        : 'Not protected: the browser may remove saved songs when the disk gets full. They would stream again as needed.';
+    };
+    refreshSettings = () => void refresh();
+    protect.onclick = async () => {
+      if (!await navigator.storage.persist()) toast('The browser said no for now. Installing the app or using it more often usually helps.');
+      await refresh();
+    };
+    const form = h('form', { className: 'row' }, h('label', { className: 'row' }, 'Use at most', cap, 'GB'), h('button', { type: 'submit' }, 'Save limit'));
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const ok = await store.setCap(cap.valueAsNumber * 1e9);
+      toast(ok ? 'Storage limit saved.' : `Songs you keep offline already use ${formatSize(store.pinnedSize)}. Choose a higher limit or stop keeping some.`);
+    };
+    const clear = h('button', { type: 'button' }, 'Remove all saved songs');
+    clear.onclick = async () => {
+      if (!confirm('Remove every saved song from this device, including those you keep offline? Your library stays, and songs will stream again.')) return;
+      player.stop();
+      await store.clear();
+    };
+    page.push(h('section', { className: 'panel' }, h('h2', {}, 'Storage'), usage, bar, quota, form, protection, h('div', { className: 'row' }, protect, clear)));
+    void refresh();
+  } else {
+    page.push(h('section', { className: 'panel' }, h('h2', {}, 'Storage'),
+      h('p', {}, "This browser isn't letting the player store songs, so everything streams. Private windows often cause this.")));
+  }
+
+  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  file.onchange = async () => {
+    const chosen = file.files?.[0];
+    file.value = '';
+    if (!chosen) return;
+    try {
+      const songs = parseLibrary(JSON.parse(await chosen.text()), document.baseURI).filter(s => !library.byId.has(s.id));
+      await saveAdded(songs);
+      toast(songs.length ? `Imported ${plural(songs.length, 'song')}.` : 'No new songs in that file.');
+    } catch (error) { toast(`Couldn't import that file: ${message(error)}`); }
+  };
+  const exportButton = h('button', { type: 'button', disabled: !added.length }, 'Export');
+  exportButton.onclick = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ songs: added }, null, 2)], { type: 'application/json' }));
+    h('a', { href: url, download: 'cacophony-added-songs.json' }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  page.push(h('section', { className: 'panel' },
+    h('h2', {}, 'Songs you added'),
+    h('p', { className: 'quiet' }, 'These are stored only in this browser. Export them to move them to another device.'),
+    h('div', { className: 'row' }, exportButton, h('button', { type: 'button', onclick: () => file.click() }, 'Import'), file),
+    h('ul', {}, ...added.map(song => h('li', {},
+      h('div', { className: 'open' }, h('span', { className: 'title' }, song.title), h('span', { className: 'quiet' }, song.url)),
+      h('button', { type: 'button', className: 'keep', ariaLabel: `Remove ${song.title}`, onclick: () => void removeAdded(song) }, 'Remove'))))));
+  return page;
+}
+let refreshSettings: () => void = () => {};
+
+function render(): void {
+  let parts: string[];
+  try { parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { parts = []; }
+  const [page = '', first = '', second = ''] = parts;
+  songRows = [];
+  refreshSettings = () => {};
+
+  const missing = () => [heading('Not found', "This isn't in your library any more.")];
+  let content: Child[];
+  let tab = page;
+  switch (page) {
+    case 'artists': content = [heading('Artists', plural(library.artists.length, 'artist')), h('ul', {}, ...library.artists.map(artistRow))]; break;
+    case 'albums': content = [heading('Albums', plural(library.albums.length, 'album')), h('ul', {}, ...library.albums.map(albumRow))]; break;
+    case 'songs': content = [heading('Songs', plural(library.songs.length, 'song')), songList(library.songs)]; break;
+    case 'offline': {
+      const songs = library.songs.filter(s => cache?.has(s.id));
+      content = [heading('Offline', songs.length ? `${plural(songs.length, 'song')} on this device` : 'Nothing is saved yet. Songs are saved as you play them.'), songList(songs)];
+      break;
+    }
+    case 'genre': {
+      tab = 'genres';
+      const genre = library.genres.find(g => g.name === first);
+      content = genre ? [heading(genre.name, plural(genre.artists.length, 'artist')), h('ul', {}, ...genre.artists.map(artistRow))] : missing();
+      break;
+    }
+    case 'artist': {
+      tab = 'artists';
+      const artist = library.artists.find(a => a.name === first);
+      content = artist ? [heading(artist.name, plural(artist.albums.length, 'album')), h('ul', {}, ...artist.albums.map(albumRow))] : missing();
+      break;
+    }
+    case 'album': {
+      tab = 'albums';
+      const album = library.albums.find(a => a.artist === first && a.name === second);
+      content = album ? albumPage(album) : missing();
+      break;
+    }
+    case 'search': content = searchPage(first); break;
+    case 'settings': content = settingsPage(); break;
+    default:
+      tab = 'genres';
+      content = [heading('Genres', plural(library.genres.length, 'genre')), h('ul', {}, ...library.genres.map(genreRow))];
+  }
+  if (!library.songs.length && page !== 'settings') {
+    content = [heading('No songs yet', ''), h('p', { className: 'empty' }, libraryNote || 'Loading your library…')];
+  }
+  if (page !== 'search') searchBox.value = '';
+  else if (document.activeElement !== searchBox) searchBox.value = first;
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('nav a, #settings-link')) {
+    if (link.hash === `#/${tab}`) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  }
+  view.replaceChildren(...content.filter((c): c is Node | string => !!c));
+  refreshRows();
+}
+
+// ---------------------------------------------------------------- player bar
+
+let seeking = false;
+function refreshPlayer(): void {
+  const { audio, current } = player;
+  const playing = !!current && !audio.paused;
+  $('now-title').textContent = current?.title ?? 'Nothing playing';
+  $('now-detail').textContent = current
+    ? `${current.artist} (${player.fromDevice ? 'from this device' : 'streaming'})` : 'Pick a song to start';
+  $('toggle').classList.toggle('on', playing);
+  $('toggle').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  const length = current && Number.isFinite(audio.duration) ? audio.duration : 0;
+  const seek = $<HTMLInputElement>('seek');
+  seek.max = String(length);
+  if (!seeking) seek.value = String(current ? audio.currentTime : 0);
+  seek.setAttribute('aria-valuetext', `${formatTime(+seek.value)} of ${formatTime(length)}`);
+  $('elapsed').textContent = formatTime(+seek.value);
+  $('duration').textContent = formatTime(length);
+  document.title = current ? `${current.title} - Cacophony` : 'Cacophony';
+}
+
+function connectControls(): void {
+  let shownId: string | undefined;
+  player.onChange = () => {
+    refreshPlayer();
+    if (player.current?.id !== shownId) { shownId = player.current?.id; refreshRows(); }
+  };
+  player.onProblem = toast;
+  $('toggle').onclick = () => player.toggle();
+  $('next').onclick = () => void player.next();
+  $('previous').onclick = () => void player.previous();
+  const seek = $<HTMLInputElement>('seek');
+  seek.oninput = () => { seeking = true; $('elapsed').textContent = formatTime(+seek.value); };
+  seek.onchange = () => { seeking = false; player.seek(+seek.value); };
+  const volume = $<HTMLInputElement>('volume');
+  volume.oninput = () => { player.audio.volume = +volume.value; };
+  volume.onchange = () => void db?.put('settings', { id: 'volume', value: +volume.value });
+
+  searchBox.oninput = () => {
+    const query = searchBox.value.trim();
+    const target = query ? to('search', query) : '#/genres';
+    // One history entry per search, not one per letter.
+    if (location.hash.startsWith('#/search/')) { history.replaceState(null, '', target); render(); }
+    else if (query) location.hash = target;
+  };
+  document.addEventListener('keydown', event => {
+    const target = event.target as HTMLElement;
+    if (event.key === ' ' && !target.closest('input, button, a, dialog')) { event.preventDefault(); player.toggle(); }
+  });
+}
+
+// ---------------------------------------------------------------- adding songs
+
+function rebuild(): void {
+  library = new Library(served, added);
+  render();
+}
+
+async function saveAdded(songs: Song[]): Promise<void> {
+  if (!db) throw new Error("this browser isn't letting the player store anything.");
+  const marked = songs.map(s => ({ ...s, added: true }));
+  await db.put('added', ...marked);
+  added = [...added, ...marked];
+  rebuild();
+}
+
+async function removeAdded(song: Song): Promise<void> {
+  if (player.current?.id === song.id) player.stop();
+  await db?.delete('added', song.id);
+  added = added.filter(s => s.id !== song.id);
+  if (!served.some(s => s.id === song.id)) await cache?.remove(song.id);
+  rebuild();
+}
+
+function connectAddDialog(): void {
+  const dialog = $<HTMLDialogElement>('add-dialog');
+  const form = $<HTMLFormElement>('add-form');
+  const details = $<HTMLFieldSetElement>('add-details');
+  const status = $('add-status');
+  const submit = $<HTMLButtonElement>('add-submit');
+  const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+  let checked: { url: string; cacheable: boolean } | null = null;
+  let attempt = 0;
+
+  const reset = () => {
+    attempt++;
+    checked = null;
+    details.hidden = details.disabled = true;
+    submit.disabled = false;
+    submit.textContent = 'Check link';
+    status.textContent = '';
+  };
+  // Reset on opening, not on "close": browsers can deliver that event after the dialog has been reopened.
+  $('add').onclick = () => { form.reset(); reset(); dialog.showModal(); };
+  $('add-cancel').onclick = () => dialog.close();
+  field('url').oninput = reset;
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (checked) {
+      const song = parseSong({
+        url: checked.url, streamOnly: !checked.cacheable, title: field('title').value, artist: field('artist').value,
+        album: field('album').value, genre: field('genre').value, track: field('track').value,
+      }, document.baseURI);
+      if (!song) return;
+      try {
+        await saveAdded([song]);
+        dialog.close();
+        toast(`Added “${song.title}”.`);
+      } catch (error) { status.textContent = `Couldn't add this song: ${message(error)}`; }
+      return;
+    }
+
+    const parsed = parseSong({ url: field('url').value }, document.baseURI);
+    if (!parsed) { status.textContent = 'Use a link that starts with https://.'; return; }
+    if (library.byId.has(parsed.id)) { status.textContent = 'This song is already in your library.'; return; }
+    const mine = ++attempt;
+    submit.disabled = true;
+    status.textContent = 'Checking the link…';
+    const result = await checkLink(parsed.url);
+    if (mine !== attempt) return; // closed or edited meanwhile
+    submit.disabled = false;
+    if (!result.ok) { status.textContent = result.message; return; }
+
+    checked = { url: parsed.url, cacheable: result.cacheable };
+    status.textContent = result.cacheable
+      ? 'This song can play and be saved offline.'
+      : "This song can play, but its server doesn't allow saving, so it will always stream.";
+    const guess = guessDetails(parsed.url);
+    field('title').value = guess.title;
+    field('artist').value = guess.artist;
+    field('track').value = guess.track ? String(guess.track) : '';
+    details.hidden = details.disabled = false;
+    submit.textContent = 'Add song';
+    field('title').focus();
+  };
+}
+
+// ---------------------------------------------------------------- start
+
+async function loadLibrary(): Promise<void> {
+  const address = new URL('library.json', document.baseURI).href;
+  try {
+    const response = await fetch(address, { cache: 'no-cache' });
+    if (!response.ok) throw new Error(response.status === 404 ? 'library.json is missing. Run scan.php on the server to create it.' : `The server answered with error ${response.status}.`);
+    const data: unknown = await response.json().catch(() => { throw new Error('library.json isn’t valid. Run scan.php again.'); });
+    served = parseLibrary(data, address);
+    libraryNote = 'The library is empty. Put music in the library folder and run scan.php, or add a song by its link.';
+    rebuild();
+    void db?.put('settings', { id: 'library', value: data });
+    await cache?.reconcile(library.byId);
+  } catch (error) {
+    libraryNote = `Couldn't load the library. ${message(error)}`;
+    if (served.length) toast(navigator.onLine ? `Showing the last copy of your library. ${message(error)}` : 'You’re offline. Showing the last copy of your library.');
+    rebuild();
+  }
+}
+
+async function start(): Promise<void> {
+  try {
+    db = await Db.open();
+    added = await db.all('added');
+    const last = await db.setting<unknown>('library', null);
+    if (last) served = parseLibrary(last, new URL('library.json', document.baseURI).href);
+  } catch (error) { console.warn('Storage unavailable', error); }
+  try {
+    if (db) cache = await SongCache.open(db);
+  } catch (error) { console.warn('Song cache unavailable', error); }
+
+  player = new Player(cache);
+  const volume = await db?.setting('volume', 1).catch(() => 1) ?? 1;
+  player.audio.volume = volume;
+  $<HTMLInputElement>('volume').value = String(volume);
+  if (cache) cache.onChange = () => { refreshRows(); refreshSettings(); };
+  connectControls();
+  connectAddDialog();
+  window.addEventListener('hashchange', () => { render(); view.scrollTop = 0; });
+  rebuild();
+  await loadLibrary();
+}
+
+void start();
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch((error: unknown) => console.warn('Offline start unavailable', error));
+}

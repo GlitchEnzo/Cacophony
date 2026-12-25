@@ -1,58 +1,72 @@
-﻿<!DOCTYPE html>
-
+<!doctype html>
 <html lang="en">
 <head>
-    <!-- Default to UTF-8 encoding. -->
-    <meta charset="utf-8" />
-
-    <!-- Set the viewport to fill a mobile device screen, without overflowing out of it. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=1, minimum-scale=1.0, maximum-scale=1.0">
-
-    <!-- Allow it to launch fullscreen when added to the Android home screen. -->
-    <meta name="mobile-web-app-capable" content="yes">
-
-    <!-- Allow it to launch fullscreen when added to the iOS home screen. -->
-    <meta name="apple-mobile-web-app-capable" content="yes">
-
-    <!-- Set the title of the page that appears in the browser tab. -->
-    <title>Cacophony!</title>
-
-    <!-- Load the Cascading Style Sheet. -->
-    <link rel="stylesheet" href="Cacophony.css" type="text/css" />
-
-    <!-- Load all of the required JavaScript files. -->
-    <script src="Cacophony.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1014">
+  <meta name="referrer" content="no-referrer">
+  <title>Cacophony</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
 </head>
 <body>
-    <div id="header">
-        <div>
-            <button onclick="playlist.ViewAllGenres(true);">Genres</button>
-            <button onclick="playlist.ViewAllArtists(true);">Artists</button>
-            <button onclick="playlist.ViewAllAlbums(true);">Albums</button>
-            <button onclick="playlist.ViewAllSongs(true);">Songs</button>
-            <a id="currentFolder">Location</a>
-            <input id="searchbox" type="text" value="Search" size="21" maxlength="120" onkeydown="search(event)" onclick="searchClicked();">
-        </div>
-    </div>
+  <header>
+    <nav aria-label="Library">
+      <a href="#/genres">Genres</a>
+      <a href="#/artists">Artists</a>
+      <a href="#/albums">Albums</a>
+      <a href="#/songs">Songs</a>
+      <a href="#/offline">Offline</a>
+    </nav>
+    <input id="search" type="search" placeholder="Search" aria-label="Search the library" autocomplete="off">
+    <button id="add" type="button">Add song</button>
+    <a id="settings-link" href="#/settings">Settings</a>
+  </header>
 
-    <div id="scroller">
-        <ul id="thelist" />
-    </div>
+  <main id="view" tabindex="-1"></main>
 
-    <div id="footer">
-        <div id="songTitle">Title</div>
-        <input id="progressBar" type="range" value="0" oninput="player.ProgressBarChanged();" onchange="player.ProgressBarChanged();" />
-        
-        <div>
-            <div id="prevButton" onclick="player.PlayPreviousSong();"></div>
-            <div id="playButton" onclick="player.Pause();"></div>
-            <div id="nextButton" onclick="player.PlayNextSong();"></div>
-        </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <footer aria-label="Player">
+    <div id="now">
+      <strong id="now-title">Nothing playing</strong>
+      <span id="now-detail">Pick a song to start</span>
     </div>
-    
-    <input id="volumeBar" type="range" value="100" max="100" oninput="player.VolumeBarChanged();" onchange="player.VolumeBarChanged();" />
-    
-    <div id="currentTime">0:00</div>
-    <div id="duration">0:00</div>
+    <div id="controls">
+      <button id="previous" type="button" aria-label="Previous song"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM19 5v14L9 12z"/></svg></button>
+      <button id="toggle" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path class="play" d="M8 5v14l11-7z"/><path class="pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+      <button id="next" type="button" aria-label="Next song"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM5 5v14l10-7z"/></svg></button>
+    </div>
+    <div id="timeline">
+      <span id="elapsed">0:00</span>
+      <input id="seek" type="range" min="0" max="0" value="0" step="0.1" aria-label="Position">
+      <span id="duration">0:00</span>
+    </div>
+    <input id="volume" type="range" min="0" max="1" value="1" step="0.01" aria-label="Volume">
+  </footer>
+
+  <dialog id="add-dialog" aria-labelledby="add-heading">
+    <form id="add-form" method="dialog">
+      <h2 id="add-heading">Add a song</h2>
+      <label>Link to the audio file
+        <input name="url" type="url" required placeholder="https://example.com/song.mp3">
+      </label>
+      <p id="add-status" role="status"></p>
+      <fieldset id="add-details" hidden>
+        <label>Title <input name="title" required></label>
+        <label>Artist <input name="artist"></label>
+        <label>Album <input name="album"></label>
+        <label>Genre <input name="genre"></label>
+        <label>Track number <input name="track" type="number" min="1" max="999"></label>
+      </fieldset>
+      <div class="actions">
+        <button id="add-cancel" type="button">Cancel</button>
+        <button id="add-submit" class="primary" type="submit">Check link</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

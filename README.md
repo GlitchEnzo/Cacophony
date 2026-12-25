@@ -1,0 +1,58 @@
+# Cacophony
+
+A web music player that streams your library and keeps songs on the device, so they aren't downloaded every time.
+
+## Try it on this computer
+
+```
+npm install
+npm run build
+npm run preview
+```
+
+Open the address it prints. It plays the generated tones in `sample/`. For work on the code, `npm run dev` reloads as you edit, but only the built version opens offline.
+
+If TypeScript reports that `lib.d.ts` is missing on Windows, the project's folder path is too long. Move it somewhere shorter.
+
+## Put it on DreamHost
+
+1. Give the site HTTPS in the DreamHost panel. Saving songs doesn't work without it.
+2. Run `npm run build` and upload everything **inside** `dist/` to the site's folder. Include `.htaccess`, which some upload tools hide.
+3. Create a folder named `library` beside `index.html` and upload your music into it. Any folder structure works.
+4. Connect over SSH and run the scan:
+
+   ```
+   php ~/music.example.com/scan.php
+   ```
+
+   It needs PHP 8.1 or newer. It reads the tags from MP3, M4A, FLAC, Ogg and Opus files and writes `library.json`.
+5. Run the scan again after adding, replacing or removing music, or add it as a cron job in the DreamHost panel. Opening `scan.php` in a browser is refused on purpose.
+
+Songs without tags are named from `library/Genre/Artist/Album/01 - Title.mp3`.
+
+Without a password, anyone who finds the address can download the music. DreamHost can password-protect the whole site folder.
+
+## How saving works
+
+- A song is saved as you play it, and the next song in the queue is saved ahead of time. A song that isn't saved yet streams while a second download saves it, so its first play can use up to twice the data.
+- Saved songs stay under a limit, 2 GB unless you change it in Settings. The least recently played go first.
+- "Keep offline" songs are never removed to make room.
+- If a file on the server changes size, the next scan makes the player fetch it again.
+
+## Songs from other places
+
+"Add song" accepts a direct link to an audio file. It can be saved only if that server sends CORS headers. Otherwise it is marked "Stream only".
+
+Added songs live in that one browser. Use Export and Import in Settings to move them.
+
+## Where things are
+
+| File | Purpose |
+|---|---|
+| `src/library.ts` | Reading, grouping and searching songs |
+| `src/cache.ts`, `src/download.worker.ts` | Saving songs and staying under the limit |
+| `src/player.ts` | Queue, playback and media keys |
+| `src/probe.ts` | Checking links before adding them |
+| `src/main.ts` | The interface |
+| `src/sw.js` | Opening the app offline |
+| `public/scan.php` | The server's music scan |
