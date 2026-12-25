@@ -438,6 +438,9 @@ async function start(): Promise<void> {
 
   player = new Player(cache);
   const volume = await db?.setting('volume', 1).catch(() => 1) ?? 1;
+  // iPhones and iPads leave volume to the hardware buttons and ignore this setting, so hide the bar there.
+  player.audio.volume = 0.5;
+  $('volume-box').hidden = player.audio.volume !== 0.5;
   player.audio.volume = volume;
   $<HTMLInputElement>('volume').value = String(volume);
   if (cache) cache.onChange = () => { refreshRows(); refreshSettings(); };
