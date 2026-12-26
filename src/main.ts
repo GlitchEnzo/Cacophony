@@ -94,6 +94,7 @@ const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.le
 /** The song rows on screen, refreshed in place as playback and saving progress. */
 let songRows: { song: Song; row: HTMLElement; state: HTMLElement; keep: HTMLButtonElement }[] = [];
 
+/** Numbered rows are for an album's own page, where a picture on each would only repeat. */
 function songList(songs: Song[], numbered = false): HTMLUListElement {
   return h('ul', {}, ...songs.map((song, index) => {
     const state = h('span', { className: 'state' });
@@ -102,8 +103,8 @@ function songList(songs: Song[], numbered = false): HTMLUListElement {
       if (cache?.isPinned(song.id)) void cache.release(song.id);
       else void keepSongs([song]);
     };
-    const open = h('button', { className: numbered ? 'open numbered' : 'open', type: 'button' },
-      numbered && h('span', { className: 'number' }, song.track ? String(song.track) : ''),
+    const open = h('button', { className: numbered ? 'open numbered' : 'open pictured', type: 'button' },
+      numbered ? h('span', { className: 'number' }, song.track ? String(song.track) : '') : cover(song.album, song.art),
       h('span', { className: 'title' }, song.title),
       h('span', { className: 'quiet' }, numbered ? song.artist : `${song.artist}, ${song.album}`));
     open.onclick = () => void player.start(songs, index);
