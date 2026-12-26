@@ -30,6 +30,18 @@ If TypeScript reports that `lib.d.ts` is missing on Windows, the project's folde
 
 Songs without tags are named from `library/Genre/Artist/Album/01 - Title.mp3`.
 
+### Music in other folders
+
+Music that is already elsewhere on the same website can stay there. Name the folders when you scan, and they are used instead of `library`:
+
+```
+php ~/example.com/player/scan.php ~/example.com/media/music ~/example.com/downloads
+```
+
+Name every folder each time, in the cron job too, because each scan replaces the whole list. If one can't be opened, the scan stops and the player keeps its old list. Put quotes around a folder whose name has spaces.
+
+Two things cover only the player's own folder: a password on it doesn't protect music elsewhere, and its `.htaccess` doesn't stop visitors listing the files in other folders. To stop that, put a file named `.htaccess` containing `Options -Indexes` in each music folder.
+
 Without a password, anyone who finds the address can download the music. DreamHost can password-protect the whole site folder.
 
 ## Album art

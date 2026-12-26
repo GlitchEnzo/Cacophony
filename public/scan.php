@@ -1,8 +1,12 @@
 <?php
 /**
- * Scans the "library" folder beside this file and writes library.json for the player.
+ * Scans your music and writes library.json for the player.
  *
- *   php scan.php
+ *   php scan.php                      scans the "library" folder beside this file
+ *   php scan.php FOLDER [FOLDER ...]  scans these folders instead
+ *
+ * The folders must be part of the same website as this file. Name all of them every time, because
+ * each scan replaces the whole list.
  *
  * Reads tags and lengths from MP3, M4A, FLAC, Ogg and Opus files. Anything missing is guessed from
  * names such as library/Genre/Artist/Album/01 - Title.mp3. Your music is never changed.
@@ -60,32 +64,39 @@ const GENRES = [
     'Audio Theatre', 'Neue Deutsche Welle', 'Podcast', 'Indie Rock', 'G-Funk', 'Dubstep', 'Garage Rock', 'Psybient',
 ];
 
-main();
+main(array_slice($argv, 1));
 
-function main(): void
+/** @param string[] $folders */
+function main(array $folders): void
 {
-    $root = __DIR__ . '/library';
     $output = __DIR__ . '/library.json';
-    if (!is_dir($root)) {
-        exit_with("There is no folder at $root. Create it and put your music inside.");
-    }
-
     $songs = [];
     $paths = [];
     $guessed = 0;
-    foreach (audio_files($root) as $path) {
-        $tags = [];
-        try {
-            $tags = read_tags($path);
-        } catch (Throwable $e) {
-            fwrite(STDERR, "Couldn't read the tags in $path: {$e->getMessage()}\n");
+    foreach (music_folders($folders) as $root => $address) {
+        $before = count($songs);
+        foreach (audio_files($root) as $path) {
+            // One folder can be inside another.
+            if (isset($paths[$path])) {
+                continue;
+            }
+            $tags = [];
+            try {
+                $tags = read_tags($path);
+            } catch (Throwable $e) {
+                fwrite(STDERR, "Couldn't read the tags in $path: {$e->getMessage()}\n");
+            }
+            if (!isset($tags['title'])) {
+                $guessed++;
+            }
+            $songs[] = describe($path, $address, substr($path, strlen($root) + 1), $tags);
+            $paths[$path] = true;
         }
-        if (!isset($tags['title'])) {
-            $guessed++;
+        if ($folders) {
+            echo "$root: ", count($songs) - $before, " songs\n";
         }
-        $songs[] = describe($path, substr($path, strlen($root) + 1), $tags);
-        $paths[] = $path;
     }
+    $paths = array_map('strval', array_keys($paths));
     $report = add_art($songs, $paths);
 
     $json = json_encode(
@@ -106,6 +117,45 @@ function main(): void
         remove_old_art($songs);
         echo $report;
     }
+}
+
+/**
+ * The folders to scan, each with its web address relative to this file. A mistake in any of them
+ * stops the scan, because going on would drop that folder's songs from the player.
+ *
+ * @param string[] $folders
+ * @return array<string, string>
+ */
+function music_folders(array $folders): array
+{
+    if (!$folders) {
+        $root = __DIR__ . '/library';
+        if (!is_dir($root)) {
+            exit_with("There is no folder at $root. Create it and put your music inside, or name the folders to scan:\n  php scan.php FOLDER [FOLDER ...]");
+        }
+        return [$root => 'library'];
+    }
+    $found = [];
+    foreach ($folders as $folder) {
+        $root = realpath($folder);
+        if ($root === false || !is_dir($root) || !is_readable($root)) {
+            exit_with("Couldn't open the folder $folder. Nothing was changed.");
+        }
+        $found[$root] = web_path(__DIR__, $root);
+    }
+    return $found;
+}
+
+/** The web address that leads from one folder to another, such as ../media/music. */
+function web_path(string $from, string $to): string
+{
+    $from = explode('/', trim($from, '/'));
+    $to = explode('/', trim($to, '/'));
+    while ($from && $to && $from[0] === $to[0]) {
+        array_shift($from);
+        array_shift($to);
+    }
+    return implode('/', [...($from ? array_fill(0, count($from), '..') : ['.']), ...array_map('rawurlencode', $to)]);
 }
 
 function exit_with(string $message): never
@@ -140,7 +190,7 @@ function audio_files(string $folder): array
     return $found;
 }
 
-function describe(string $path, string $relative, array $tags): array
+function describe(string $path, string $address, string $relative, array $tags): array
 {
     $folders = explode('/', $relative);
     $name = preg_replace('/\.[^.]+$/', '', array_pop($folders));
@@ -156,7 +206,7 @@ function describe(string $path, string $relative, array $tags): array
     }
     $guess['title'] = $name;
 
-    $song = ['url' => 'library/' . implode('/', array_map('rawurlencode', explode('/', $relative)))];
+    $song = ['url' => "$address/" . implode('/', array_map('rawurlencode', explode('/', $relative)))];
     foreach (['title', 'artist', 'albumArtist', 'album', 'genre', 'disc', 'track'] as $key) {
         $value = $tags[$key] ?? $guess[$key] ?? null;
         if ($value !== null && $value !== '' && $value !== 0) {
