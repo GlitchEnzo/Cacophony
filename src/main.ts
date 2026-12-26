@@ -309,6 +309,30 @@ function setRepeat(repeat: Repeat): void {
   button.title = button.ariaLabel = repeatLabels[repeat];
 }
 
+/** The speaker button, and the slider that pops up from it. */
+function connectVolume(): void {
+  const box = $('volume-box');
+  const button = $('volume-toggle');
+  const popup = $('volume-popup');
+  const volume = $<HTMLInputElement>('volume');
+  const show = (open: boolean) => {
+    popup.hidden = !open;
+    button.ariaExpanded = String(open);
+  };
+  const refresh = () => button.classList.toggle('muted', +volume.value === 0);
+
+  button.onclick = () => { show(!!popup.hidden); if (!popup.hidden) volume.focus(); };
+  volume.oninput = () => { player.audio.volume = +volume.value; refresh(); };
+  volume.onchange = () => void db?.put('settings', { id: 'volume', value: +volume.value });
+  box.onkeydown = event => { if (event.key === 'Escape' && !popup.hidden) { show(false); button.focus(); } };
+  // Clicking or tabbing anywhere else puts it away.
+  document.addEventListener('pointerdown', event => { if (!box.contains(event.target as Node)) show(false); });
+  box.addEventListener('focusout', event => { if (event.relatedTarget && !box.contains(event.relatedTarget as Node)) show(false); });
+
+  volume.value = String(player.audio.volume);
+  refresh();
+}
+
 function connectControls(): void {
   let shownId: string | undefined;
   player.onChange = () => {
@@ -326,9 +350,7 @@ function connectControls(): void {
   const seek = $<HTMLInputElement>('seek');
   seek.oninput = () => { seeking = true; $('elapsed').textContent = formatTime(+seek.value); };
   seek.onchange = () => { seeking = false; player.seek(+seek.value); };
-  const volume = $<HTMLInputElement>('volume');
-  volume.oninput = () => { player.audio.volume = +volume.value; };
-  volume.onchange = () => void db?.put('settings', { id: 'volume', value: +volume.value });
+  connectVolume();
 
   searchBox.oninput = () => {
     const query = searchBox.value.trim();
@@ -499,7 +521,6 @@ async function start(): Promise<void> {
   player.audio.volume = 0.5;
   $('volume-box').hidden = player.audio.volume !== 0.5;
   player.audio.volume = volume;
-  $<HTMLInputElement>('volume').value = String(volume);
   setRepeat(await db?.setting<Repeat>('repeat', 'off').catch(() => 'off' as const) ?? 'off');
   if (cache) cache.onChange = () => { refreshRows(); refreshSettings(); };
   connectControls();

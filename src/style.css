@@ -78,7 +78,7 @@ li:hover { background: var(--raised); }
 progress { width: 100%; height: 10px; accent-color: var(--accent); }
 
 footer {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 2fr) 140px; align-items: center; gap: 20px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 2fr); align-items: center; gap: 20px;
   padding: 12px 20px calc(12px + env(safe-area-inset-bottom)); background: #0b1014; color: #e8eef1;
   border-top: 3px solid #00bbff; color-scheme: dark; --accent: #00bbff; --quiet: #93a4ae; --raised: #141c22; --line: #26323a;
 }
@@ -93,14 +93,21 @@ footer {
 #toggle.on .pause { display: inline; }
 #timeline { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; font-size: .88rem; }
 #seek { flex: 1; }
-#repeat { flex: none; display: grid; place-items: center; width: 40px; padding: 0; border-color: transparent; background: none; color: var(--accent); }
-#repeat:hover { border-color: var(--accent); }
-#repeat svg { width: 22px; fill: currentColor; }
+#repeat, #volume-toggle { flex: none; display: grid; place-items: center; width: 40px; padding: 0; border-color: transparent; background: none; color: var(--accent); }
+#repeat:hover, #volume-toggle:hover { border-color: var(--accent); }
+#repeat svg, #volume-toggle svg { width: 22px; fill: currentColor; }
 #repeat[data-mode=off] { color: var(--quiet); }
 #repeat:not([data-mode=one]) .one { display: none; }
-#volume-box { display: flex; align-items: center; gap: 8px; }
-#volume-box svg { flex: none; width: 20px; fill: currentColor; color: var(--quiet); }
-#volume { flex: 1; width: 100%; }
+#volume-box { position: relative; flex: none; }
+#volume-toggle[aria-expanded=false] { color: var(--quiet); }
+#volume-toggle :is(.sound, .silent) { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+#volume-toggle.muted .sound, #volume-toggle:not(.muted) .silent { display: none; }
+#volume-popup {
+  position: absolute; z-index: 1; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%);
+  padding: 12px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); box-shadow: 0 6px 20px rgb(0 0 0 / .4);
+}
+/* Right-to-left puts the loud end at the top. */
+#volume { display: block; writing-mode: vertical-lr; direction: rtl; width: 24px; height: 140px; }
 
 #toast {
   position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%); max-width: min(90vw, 480px);
@@ -121,15 +128,9 @@ dialog label { display: grid; gap: 4px; font-size: .9rem; }
   nav a { padding-inline: 8px; }
   #search { flex-basis: 90px; }
   main { padding-inline: 12px; }
-  footer { grid-template-columns: minmax(0, 1fr) auto 120px; gap: 8px 12px; padding-inline: 14px; }
+  footer { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding-inline: 14px; }
   #timeline { grid-column: 1 / -1; grid-row: 1; }
   #controls { gap: 4px; }
   .side { flex-direction: column; align-items: flex-end; gap: 2px; padding-block: 6px; }
   .state { font-size: .75rem; }
-}
-
-/* On phones the volume gets its own row, so the song title keeps its space. */
-@media (max-width: 520px) {
-  footer { grid-template-columns: minmax(0, 1fr) auto; }
-  #volume-box { grid-column: 1 / -1; }
 }

@@ -40,14 +40,16 @@
       <button id="next" type="button" aria-label="Next song"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM5 5v14l10-7z"/></svg></button>
     </div>
     <div id="timeline">
+      <div id="volume-box">
+        <button id="volume-toggle" type="button" aria-label="Volume" title="Volume" aria-expanded="false" aria-controls="volume-popup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="sound" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="silent" d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></svg></button>
+        <div id="volume-popup" hidden>
+          <input id="volume" type="range" min="0" max="1" value="1" step="0.01" aria-label="Volume" aria-orientation="vertical">
+        </div>
+      </div>
       <span id="elapsed">0:00</span>
       <input id="seek" type="range" min="0" max="0" value="0" step="0.1" aria-label="Position">
       <span id="duration">0:00</span>
       <button id="repeat" type="button" data-mode="off" aria-label="Repeat: off" title="Repeat: off"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/><path class="one" d="M13 15V9h-1l-2 1v1h1.5v4H13z"/></svg></button>
-    </div>
-    <div id="volume-box">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <input id="volume" type="range" min="0" max="1" value="1" step="0.01" aria-label="Volume">
     </div>
   </footer>
 
