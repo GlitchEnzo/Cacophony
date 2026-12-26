@@ -93,6 +93,11 @@ footer {
 #toggle.on .pause { display: inline; }
 #timeline { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; font-size: .88rem; }
 #seek { flex: 1; }
+#repeat { flex: none; display: grid; place-items: center; width: 40px; padding: 0; border-color: transparent; background: none; color: var(--accent); }
+#repeat:hover { border-color: var(--accent); }
+#repeat svg { width: 22px; fill: currentColor; }
+#repeat[data-mode=off] { color: var(--quiet); }
+#repeat:not([data-mode=one]) .one { display: none; }
 #volume-box { display: flex; align-items: center; gap: 8px; }
 #volume-box svg { flex: none; width: 20px; fill: currentColor; color: var(--quiet); }
 #volume { flex: 1; width: 100%; }

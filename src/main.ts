@@ -2,7 +2,7 @@ import './style.css';
 import { type SaveResult, SongCache } from './cache';
 import { Db } from './db';
 import { type Album, type Artist, formatSize, formatTime, type Genre, guessDetails, Library, parseLibrary, parseSong, type Song } from './library';
-import { Player } from './player';
+import { Player, type Repeat } from './player';
 import { checkLink } from './probe';
 import { lastPage, lastQueue, savePage, savePlace, saveQueue } from './session';
 
@@ -301,6 +301,14 @@ function refreshPlayer(): void {
   document.title = current ? `${current.title} - Cacophony` : 'Cacophony';
 }
 
+const repeatLabels: Record<Repeat, string> = { off: 'Repeat: off', all: 'Repeat: all songs', one: 'Repeat: this song' };
+function setRepeat(repeat: Repeat): void {
+  player.repeat = repeat;
+  const button = $('repeat');
+  button.dataset.mode = repeat;
+  button.title = button.ariaLabel = repeatLabels[repeat];
+}
+
 function connectControls(): void {
   let shownId: string | undefined;
   player.onChange = () => {
@@ -311,6 +319,10 @@ function connectControls(): void {
   $('toggle').onclick = () => player.toggle();
   $('next').onclick = () => void player.next();
   $('previous').onclick = () => void player.previous();
+  $('repeat').onclick = () => {
+    setRepeat(({ off: 'all', all: 'one', one: 'off' } as const)[player.repeat]);
+    void db?.put('settings', { id: 'repeat', value: player.repeat });
+  };
   const seek = $<HTMLInputElement>('seek');
   seek.oninput = () => { seeking = true; $('elapsed').textContent = formatTime(+seek.value); };
   seek.onchange = () => { seeking = false; player.seek(+seek.value); };
@@ -488,6 +500,7 @@ async function start(): Promise<void> {
   $('volume-box').hidden = player.audio.volume !== 0.5;
   player.audio.volume = volume;
   $<HTMLInputElement>('volume').value = String(volume);
+  setRepeat(await db?.setting<Repeat>('repeat', 'off').catch(() => 'off' as const) ?? 'off');
   if (cache) cache.onChange = () => { refreshRows(); refreshSettings(); };
   connectControls();
   rememberSession();

@@ -2,11 +2,15 @@
 import type { SongCache } from './cache';
 import type { Song } from './library';
 
+/** What happens when a song ends: carry on to the end of the queue, go round it, or replay the song. */
+export type Repeat = 'off' | 'all' | 'one';
+
 export class Player {
   readonly audio = new Audio();
   queue: Song[] = [];
   index = -1;
   fromDevice = false;
+  repeat: Repeat = 'off';
   onChange: () => void = () => {};
   onProblem: (message: string) => void = () => {};
 
@@ -28,7 +32,9 @@ export class Player {
       audio.addEventListener(name, () => this.onChange());
     }
     audio.addEventListener('playing', () => { this.failures = 0; });
-    audio.addEventListener('ended', () => void this.step(1, true));
+    audio.addEventListener('ended', () => {
+      if (this.repeat === 'one') { this.seek(0); this.play(); } else void this.step(1, true);
+    });
     audio.addEventListener('error', () => void this.recover());
     audio.addEventListener('loadedmetadata', () => {
       if (this.startAt) audio.currentTime = this.startAt;
@@ -78,7 +84,7 @@ export class Player {
 
   /** Restarts the song first, like most players, unless it has only just begun. */
   previous(): Promise<void> {
-    if (this.audio.ended || this.position > 3 || this.index <= 0) {
+    if (this.audio.ended || this.position > 3 || (this.index <= 0 && this.repeat !== 'all')) {
       this.seek(0);
       return Promise.resolve();
     }
@@ -107,12 +113,17 @@ export class Player {
   }
 
   private async step(direction: 1 | -1, play: boolean): Promise<void> {
-    let index = this.index + direction;
-    if (!navigator.onLine && this.cache) {
-      while (this.queue[index] && !this.cache.has(this.queue[index]!.id)) index += direction;
+    const { length } = this.queue;
+    let { index } = this;
+    for (let tries = 0; tries < length; tries++) {
+      index += direction;
+      if (this.repeat === 'all') index = (index + length) % length;
+      const song = this.queue[index];
+      if (!song) break;
+      // Offline, pass over songs that aren't on the device.
+      if (navigator.onLine || !this.cache || this.cache.has(song.id)) return this.load(index, 0, play);
     }
-    if (this.queue[index]) await this.load(index, 0, play);
-    else this.onChange();
+    this.onChange();
   }
 
   private async load(index: number, startAt = 0, play = true): Promise<void> {
@@ -150,7 +161,9 @@ export class Player {
   }
 
   private saveAhead(): void {
-    this.cache?.saveSoon(this.queue.slice(this.index, this.index + 2));
+    const songs = this.queue.slice(this.index, this.index + 2);
+    if (songs.length === 1 && this.repeat === 'all') songs.push(this.queue[0]!);
+    this.cache?.saveSoon(songs);
   }
 
   private play(): void {
