@@ -77,6 +77,11 @@ it('album art', () => {
   const albums = new Library([a!, b!, c!, d!]).albums;
   expect(albums.map(x => [x.name, x.art])).toEqual([['Unknown album', undefined], ['X', 'https://music.example/art/x.jpg']]);
 });
+it('lengths', () => {
+  const songs = [song('1.mp3', { album: 'X', seconds: 100 }), song('2.mp3', { album: 'X', seconds: 61 }), song('3.mp3', { album: 'Y', seconds: 5 }), song('4.mp3', { album: 'Y', seconds: -1 })];
+  expect(songs.map(s => s.seconds)).toEqual([100, 61, 5, undefined]);
+  expect(new Library(songs).albums.map(a => a.seconds)).toEqual([161, undefined]);
+});
 it('initials', () => {
   expect(['Night Bus', 'the wall (live) 2', '"Heroes"', 'Ágætis', '1989', '???', ''].map(initials)).toEqual(['NB', 'TW', 'H', 'Á', '1', '♪', '♪']);
 });

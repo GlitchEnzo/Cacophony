@@ -4,7 +4,7 @@
  *
  *   php scan.php
  *
- * Reads tags from MP3, M4A, FLAC, Ogg and Opus files. Anything missing is guessed from
+ * Reads tags and lengths from MP3, M4A, FLAC, Ogg and Opus files. Anything missing is guessed from
  * names such as library/Genre/Artist/Album/01 - Title.mp3. Your music is never changed.
  *
  * Album art comes from an image such as cover.jpg beside the songs, or else from inside a song.
@@ -166,8 +166,229 @@ function describe(string $path, string $relative, array $tags): array
     if (!isset($song['albumArtist']) && !empty($tags['compilation'])) {
         $song['albumArtist'] = 'Various Artists';
     }
+    try {
+        $seconds = song_length($path);
+        if ($seconds > 0) {
+            $song['seconds'] = max(1, (int) round($seconds));
+        }
+    } catch (Throwable) {
+        // Damaged or unusual. The song is listed without a length.
+    }
     $song['size'] = filesize($path);
     return $song;
+}
+
+// ------------------------------------------------------------------ lengths
+
+/** The song's length in seconds, or 0 if it can't be told. */
+function song_length(string $path): float
+{
+    $file = fopen($path, 'rb');
+    if ($file === false) {
+        return 0;
+    }
+    try {
+        $size = fstat($file)['size'];
+        $start = (string) fread($file, 12);
+        $audio = 0;
+        if (str_starts_with($start, 'ID3') && strlen($start) >= 10) {
+            $audio = 10 + syncsafe(substr($start, 6, 4)) + (ord($start[5]) & 0x10 ? 10 : 0);
+            fseek($file, $audio);
+            $start = (string) fread($file, 12);
+        }
+        return match (true) {
+            str_starts_with($start, 'fLaC') => flac_length($file, $audio + 4),
+            str_starts_with($start, 'OggS') => ogg_length($file, $audio, $size),
+            substr($start, 4, 4) === 'ftyp' => mp4_length($file, 0, $size),
+            str_starts_with($start, 'RIFF') && substr($start, 8) === 'WAVE' => wav_length($file, $audio + 12, $size),
+            default => mp3_length($file, $audio, $size),
+        };
+    } finally {
+        fclose($file);
+    }
+}
+
+function flac_length($file, int $at): float
+{
+    fseek($file, $at + 4);
+    $info = take($file, 18);
+    $rate = big_endian(substr($info, 10, 3)) >> 4;
+    $samples = ((ord($info[13]) & 0x0F) << 32) | big_endian(substr($info, 14, 4));
+    return $rate ? $samples / $rate : 0;
+}
+
+/** The last page of an Ogg stream says how many samples came before its end. */
+function ogg_length($file, int $at, int $size): float
+{
+    fseek($file, $at);
+    $page = (string) fread($file, 512);
+    if (strlen($page) < 46) {
+        return 0;
+    }
+    $serial = substr($page, 14, 4);
+    $packet = substr($page, 27 + ord($page[26]));
+    if (str_starts_with($packet, "\x01vorbis")) {
+        $rate = unpack('V', $packet, 12)[1];
+        $skip = 0;
+    } elseif (str_starts_with($packet, 'OpusHead')) {
+        $rate = 48000; // whatever the original was
+        $skip = unpack('v', $packet, 10)[1];
+    } else {
+        return 0;
+    }
+    // A page is at most 65,307 bytes, so this much always holds a whole one.
+    $tail = min(2 * 65307, $size - $at);
+    fseek($file, $size - $tail);
+    $data = take($file, $tail);
+    while (($found = strrpos($data, 'OggS')) !== false) {
+        if (strlen($data) >= $found + 18 && substr($data, $found + 14, 4) === $serial) {
+            $samples = unpack('P', $data, $found + 6)[1];
+            if ($samples >= 0) { // -1 means that no packet ends on this page
+                return $rate ? max(0, $samples - $skip) / $rate : 0;
+            }
+        }
+        $data = substr($data, 0, $found);
+    }
+    return 0;
+}
+
+function mp4_length($file, int $from, int $until): float
+{
+    foreach (mp4_boxes($file, $from, $until) as [$type, $body, $end]) {
+        if ($type === 'moov') {
+            return mp4_length($file, $body, $end);
+        }
+        if ($type === 'mvhd') {
+            fseek($file, $body);
+            $info = take($file, 32);
+            $long = ord($info[0]) === 1; // 64-bit dates and length
+            $scale = big_endian(substr($info, $long ? 20 : 12, 4));
+            $length = big_endian(substr($info, $long ? 24 : 16, $long ? 8 : 4));
+            return $scale && $length !== 0xFFFFFFFF ? max(0, $length) / $scale : 0;
+        }
+    }
+    return 0;
+}
+
+function wav_length($file, int $at, int $size): float
+{
+    $perSecond = 0;
+    while ($at + 8 <= $size) {
+        fseek($file, $at);
+        $header = take($file, 8);
+        $length = unpack('V', $header, 4)[1];
+        if (str_starts_with($header, 'fmt ')) {
+            $perSecond = unpack('V', take($file, 12), 8)[1];
+        } elseif (str_starts_with($header, 'data')) {
+            return $perSecond ? min($length, $size - $at - 8) / $perSecond : 0;
+        }
+        $at += 8 + $length + $length % 2;
+    }
+    return 0;
+}
+
+/**
+ * Most variable-rate files say how many frames they hold. For the rest, the size gives the length if
+ * the bit rate is the same throughout, and otherwise every frame has to be counted.
+ */
+function mp3_length($file, int $from, int $size): float
+{
+    fseek($file, max($from, $size - 128));
+    $until = $size - (fread($file, 3) === 'TAG' ? 128 : 0);
+    $first = mp3_find_frame($file, $from, $until);
+    if ($first === null) {
+        return 0;
+    }
+    fseek($file, $first['at']);
+    $data = (string) fread($file, 200);
+    $xing = $first['xing'];
+    if (in_array(substr($data, $xing, 4), ['Xing', 'Info'], true) && ord($data[$xing + 7]) & 1) {
+        $frames = big_endian(substr($data, $xing + 8, 4));
+    } elseif (substr($data, 36, 4) === 'VBRI') {
+        $frames = big_endian(substr($data, 50, 4));
+    }
+    if (!empty($frames)) {
+        return $frames * $first['samples'] / $first['rate'];
+    }
+
+    $same = true;
+    for ($part = 1; $part < 16 && $same; $part++) {
+        $sample = mp3_find_frame($file, $first['at'] + intdiv(($until - $first['at']) * $part, 16), $until);
+        $same = $sample === null || $sample['bits'] === $first['bits'];
+    }
+    if ($same) {
+        return ($until - $first['at']) * 8 / $first['bits'];
+    }
+    $seconds = 0;
+    $at = $first['at'];
+    while ($at + 4 <= $until) {
+        fseek($file, $at);
+        $frame = mp3_frame((string) fread($file, 4));
+        if ($frame === null) {
+            break;
+        }
+        $seconds += $frame['samples'] / $frame['rate'];
+        $at += $frame['length'];
+    }
+    return $seconds;
+}
+
+/** The first frame from here on. Two more must follow it, because music can look like a frame by chance. */
+function mp3_find_frame($file, int $from, int $until): ?array
+{
+    fseek($file, $from);
+    $data = (string) fread($file, max(1, min(65536, $until - $from)));
+    for ($i = 0; ($i = strpos($data, "\xFF", $i)) !== false; $i++) {
+        $frame = mp3_frame(substr($data, $i, 4));
+        $second = $frame ? mp3_frame(substr($data, $i + $frame['length'], 4)) : null;
+        $third = $second ? mp3_frame(substr($data, $i + $frame['length'] + $second['length'], 4)) : null;
+        if ($third && $second['rate'] === $frame['rate'] && $third['rate'] === $frame['rate']) {
+            return ['at' => $from + $i] + $frame;
+        }
+    }
+    return null;
+}
+
+/** Reads a frame's four-byte header, or returns null if it isn't one. */
+function mp3_frame(string $header): ?array
+{
+    static $rates = [44100, 48000, 32000];
+    static $kilobits = [
+        'V1L1' => [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
+        'V1L2' => [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+        'V1L3' => [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+        'V2L1' => [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256],
+        'V2L2' => [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+        'V2L3' => [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+    ];
+    if (strlen($header) < 4) {
+        return null;
+    }
+    $bits = big_endian($header);
+    $version = $bits >> 19 & 3; // 3 is MPEG 1, 2 is MPEG 2, 0 is MPEG 2.5
+    $layer = 4 - ($bits >> 17 & 3);
+    $rateIndex = $bits >> 10 & 3;
+    if ($bits >> 21 !== 0x7FF || $version === 1 || $layer === 4 || $rateIndex === 3) {
+        return null;
+    }
+    $isV1 = $version === 3;
+    $rate = $rates[$rateIndex] >> [3 => 0, 2 => 1, 0 => 2][$version];
+    $bitRate = 1000 * ($kilobits[($isV1 ? 'V1L' : 'V2L') . $layer][$bits >> 12 & 15] ?? 0);
+    if ($bitRate === 0) {
+        return null;
+    }
+    $samples = $layer === 1 ? 384 : ($layer === 3 && !$isV1 ? 576 : 1152);
+    $padding = $bits >> 9 & 1;
+    $isMono = ($bits >> 6 & 3) === 3;
+    return [
+        'length' => $layer === 1
+            ? 4 * (intdiv(12 * $bitRate, $rate) + $padding)
+            : intdiv(intdiv($samples, 8) * $bitRate, $rate) + $padding,
+        'samples' => $samples,
+        'rate' => $rate,
+        'bits' => $bitRate,
+        'xing' => 4 + ($isV1 ? ($isMono ? 17 : 32) : ($isMono ? 9 : 17)),
+    ];
 }
 
 // ------------------------------------------------------------------ album art
@@ -713,22 +934,7 @@ function mp4_tags($file, int $from, int $until): array
         "\xA9gen" => 'genre', 'gnre' => 'genre', 'trkn' => 'track', 'disk' => 'disc', 'cpil' => 'compilation',
     ];
     $tags = [];
-    while ($from + 8 <= $until) {
-        fseek($file, $from);
-        $header = take($file, 8);
-        $size = big_endian(substr($header, 0, 4));
-        $type = substr($header, 4);
-        $body = $from + 8;
-        if ($size === 1) {
-            $size = big_endian(take($file, 8));
-            $body += 8;
-        } elseif ($size === 0) {
-            $size = $until - $from;
-        }
-        $end = $from + $size;
-        if ($end < $body || $end > $until) {
-            break;
-        }
+    foreach (mp4_boxes($file, $from, $until) as [$type, $body, $end]) {
         if (in_array($type, ['moov', 'udta', 'ilst'], true)) {
             $tags += mp4_tags($file, $body, $end);
         } elseif ($type === 'meta') {
@@ -749,7 +955,29 @@ function mp4_tags($file, int $from, int $until): array
                 default => $value,
             };
         }
-        $from = $end;
     }
     return $tags;
+}
+
+/** The boxes in this part of an MP4 file, each as its type and where its contents start and end. */
+function mp4_boxes($file, int $from, int $until): Generator
+{
+    while ($from + 8 <= $until) {
+        fseek($file, $from);
+        $header = take($file, 8);
+        $size = big_endian(substr($header, 0, 4));
+        $body = $from + 8;
+        if ($size === 1) {
+            $size = big_endian(take($file, 8));
+            $body += 8;
+        } elseif ($size === 0) {
+            $size = $until - $from;
+        }
+        $end = $from + $size;
+        if ($end < $body || $end > $until) {
+            return;
+        }
+        yield [substr($header, 4), $body, $end];
+        $from = $end;
+    }
 }

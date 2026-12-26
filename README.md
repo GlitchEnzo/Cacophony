@@ -25,7 +25,7 @@ If TypeScript reports that `lib.d.ts` is missing on Windows, the project's folde
    php ~/music.example.com/scan.php
    ```
 
-   It needs PHP 8.1 or newer. It reads the tags from MP3, M4A, FLAC, Ogg and Opus files and writes `library.json`. It also puts small copies of the album art in a folder named `art`.
+   It needs PHP 8.1 or newer. It reads the tags and lengths from MP3, M4A, FLAC, Ogg and Opus files and writes `library.json`. It also puts small copies of the album art in a folder named `art`.
 5. Run the scan again after adding, replacing or removing music, or add it as a cron job in the DreamHost panel. Opening `scan.php` in a browser is refused on purpose.
 
 Songs without tags are named from `library/Genre/Artist/Album/01 - Title.mp3`.

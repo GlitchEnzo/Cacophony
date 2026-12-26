@@ -59,23 +59,27 @@ li { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(
 li:hover { background: var(--raised); }
 .open {
   flex: 1; min-width: 0; min-height: 60px; padding: 8px 10px; display: grid; align-content: center;
+  grid-template-columns: [text] minmax(0, 1fr) [length] auto;
   border: 0; border-radius: 0; background: none; text-align: left;
 }
 .open:focus-visible { outline-offset: -2px; }
 .open > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.open .quiet { font-size: .88rem; }
-.numbered { grid-template-columns: 2.4em minmax(0, 1fr); }
-.numbered .number { grid-row: span 2; align-self: center; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.open .title { grid-area: 1 / text; }
+.open .quiet { grid-area: 2 / text; font-size: .88rem; }
+.open .length { grid-area: 1 / length / span 2; align-self: center; padding-left: 12px; color: var(--quiet); font-size: .88rem; font-variant-numeric: tabular-nums; }
+.numbered { grid-template-columns: 2.4em [text] minmax(0, 1fr) [length] auto; }
+.numbered .number { grid-area: 1 / 1 / span 2; align-self: center; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .cover {
   position: relative; flex: none; display: grid; place-items: center; overflow: hidden; width: 44px; aspect-ratio: 1;
   border-radius: 4px; background: var(--line); color: var(--quiet); font-size: .95rem; font-weight: 600;
 }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .heading .cover { width: 140px; border-radius: 6px; font-size: 2.6rem; }
-.pictured { grid-template-columns: 44px minmax(0, 1fr); column-gap: 12px; }
-.pictured .cover { grid-row: span 2; }
+.pictured { grid-template-columns: 56px [text] minmax(0, 1fr) [length] auto; }
+.pictured .cover { grid-area: 1 / 1 / span 2; }
 .playing .title { color: var(--accent); font-weight: 600; }
-.side { flex: none; display: flex; align-items: center; gap: 10px; padding-right: 8px; }
+/* One width whatever the label says, so the lengths beside it line up. */
+.side { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 10px; width: 172px; padding-right: 8px; }
 .state { color: var(--quiet); font-size: .82rem; }
 .keep { flex: none; min-height: 36px; padding: 0 10px; font-size: .85rem; }
 .keep[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
@@ -141,6 +145,7 @@ dialog label { display: grid; gap: 4px; font-size: .9rem; }
   footer { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding-inline: 14px; }
   #timeline { grid-column: 1 / -1; grid-row: 1; }
   #controls { gap: 4px; }
-  .side { flex-direction: column; align-items: flex-end; gap: 2px; padding-block: 6px; }
+  li { gap: 0; }
+  .side { flex-direction: column; align-items: flex-end; justify-content: center; gap: 2px; width: 86px; padding-block: 6px; }
   .state { font-size: .75rem; }
 }

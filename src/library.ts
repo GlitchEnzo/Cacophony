@@ -11,6 +11,8 @@ export interface Song {
   genre: string;
   disc: number;
   track: number;
+  /** Length in seconds, when known. */
+  seconds?: number;
   /** Address of the album's picture. */
   art?: string;
   /** Bytes, when known. A change means the file on the server was replaced. */
@@ -21,7 +23,7 @@ export interface Song {
   added?: boolean;
 }
 
-export interface Album { key: string; name: string; artist: string; songs: Song[]; art?: string }
+export interface Album { key: string; name: string; artist: string; songs: Song[]; art?: string; seconds?: number }
 export interface Artist { name: string; albums: Album[] }
 export interface Genre { name: string; artists: Artist[] }
 
@@ -66,6 +68,7 @@ export function parseSong(raw: unknown, baseUrl: string): Song | null {
   };
   const art = text(r.art, '') && webAddress(text(r.art, ''), baseUrl);
   if (art) song.art = art.href;
+  if (count(r.seconds)) song.seconds = count(r.seconds);
   if (count(r.size)) song.size = count(r.size);
   if (r.streamOnly === true) song.streamOnly = true;
   return song;
@@ -130,6 +133,10 @@ export class Library {
       let genre = genres.get(song.genre);
       if (!genre) genres.set(song.genre, genre = { name: song.genre, artists: [] });
       if (!genre.artists.includes(artist)) genre.artists.push(artist);
+    }
+    // A total that leaves songs out would mislead, so there is none unless every length is known.
+    for (const album of albums.values()) {
+      if (album.songs.every(s => s.seconds)) album.seconds = album.songs.reduce((sum, s) => sum + s.seconds!, 0);
     }
     const byName = (a: { name: string }, b: { name: string }) => collator.compare(a.name, b.name);
     this.albums = [...albums.values()].sort(byName);

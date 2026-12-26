@@ -83,13 +83,15 @@ function cover(name: string, art: string | undefined): HTMLElement {
   return box;
 }
 
-function linkRow(title: string, detail: string, href: string, picture: Child = null): HTMLLIElement {
+const lengthLabel = (seconds: number | undefined) => seconds ? h('span', { className: 'length' }, formatTime(seconds)) : null;
+
+function linkRow(title: string, detail: string, href: string, picture: Child = null, seconds?: number): HTMLLIElement {
   return h('li', {}, h('a', { className: picture ? 'open pictured' : 'open', href }, picture,
-    h('span', { className: 'title' }, title), h('span', { className: 'quiet' }, detail)));
+    h('span', { className: 'title' }, title), h('span', { className: 'quiet' }, detail), lengthLabel(seconds)));
 }
 const genreRow = (g: Genre) => linkRow(g.name, plural(g.artists.length, 'artist'), to('genre', g.name));
 const artistRow = (a: Artist) => linkRow(a.name, plural(a.albums.length, 'album'), to('artist', a.name));
-const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.length, 'song')}`, to('album', a.artist, a.name), cover(a.name, a.art));
+const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.length, 'song')}`, to('album', a.artist, a.name), cover(a.name, a.art), a.seconds);
 
 /** The song rows on screen, refreshed in place as playback and saving progress. */
 let songRows: { song: Song; row: HTMLElement; state: HTMLElement; keep: HTMLButtonElement }[] = [];
@@ -106,7 +108,8 @@ function songList(songs: Song[], numbered = false): HTMLUListElement {
     const open = h('button', { className: numbered ? 'open numbered' : 'open pictured', type: 'button' },
       numbered ? h('span', { className: 'number' }, song.track ? String(song.track) : '') : cover(song.album, song.art),
       h('span', { className: 'title' }, song.title),
-      h('span', { className: 'quiet' }, numbered ? song.artist : `${song.artist}, ${song.album}`));
+      h('span', { className: 'quiet' }, numbered ? song.artist : `${song.artist}, ${song.album}`),
+      lengthLabel(song.seconds));
     open.onclick = () => void player.start(songs, index);
     const row = h('li', {}, open, h('div', { className: 'side' }, state, keep));
     songRows.push({ song, row, state, keep });
@@ -135,7 +138,8 @@ function albumPage(album: Album): Child[] {
   const play = h('button', { type: 'button', className: 'primary', onclick: () => void player.start(album.songs, 0) }, 'Play album');
   const keep = h('button', { type: 'button', onclick: () => void keepSongs(savable) }, 'Save album');
   return [
-    pictureHeading(cover(album.name, album.art), album.name, `${album.artist}, ${plural(album.songs.length, 'song')}`,
+    pictureHeading(cover(album.name, album.art), album.name,
+      `${album.artist}, ${plural(album.songs.length, 'song')}${album.seconds ? `, ${formatTime(album.seconds)}` : ''}`,
       h('span', { className: 'row' }, play, !!cache && savable.length > 0 && keep)),
     songList(album.songs, true),
   ];
@@ -370,6 +374,7 @@ function connectControls(): void {
     refreshRows();
   };
   player.onProblem = toast;
+  player.audio.addEventListener('loadedmetadata', () => void learnLength());
   $('toggle').onclick = () => player.toggle();
   $('next').onclick = () => void player.next();
   $('previous').onclick = () => void player.previous();
@@ -454,6 +459,16 @@ async function saveAdded(songs: Song[]): Promise<void> {
   rebuild();
 }
 
+/** Songs added before lengths were shown get theirs the first time they play. */
+async function learnLength(): Promise<void> {
+  const { current, audio } = player;
+  const song = added.find(s => s.id === current?.id);
+  if (!song || song.seconds || !Number.isFinite(audio.duration) || audio.duration < 1) return;
+  song.seconds = Math.round(audio.duration);
+  await db?.put('added', song);
+  rebuild();
+}
+
 async function removeAdded(song: Song): Promise<void> {
   if (player.current?.id === song.id) player.stop();
   await db?.delete('added', song.id);
@@ -471,7 +486,7 @@ function connectAddDialog(): void {
   const status = $('add-status');
   const submit = $<HTMLButtonElement>('add-submit');
   const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
-  let checked: { url: string; cacheable: boolean } | null = null;
+  let checked: { url: string; cacheable: boolean; seconds: number } | null = null;
   let attempt = 0;
 
   const reset = () => {
@@ -491,7 +506,7 @@ function connectAddDialog(): void {
     event.preventDefault();
     if (checked) {
       const song = parseSong({
-        url: checked.url, streamOnly: !checked.cacheable, title: field('title').value, artist: field('artist').value,
+        url: checked.url, streamOnly: !checked.cacheable, seconds: checked.seconds, title: field('title').value, artist: field('artist').value,
         album: field('album').value, genre: field('genre').value, track: field('track').value,
       }, document.baseURI);
       if (!song) return;
@@ -514,7 +529,7 @@ function connectAddDialog(): void {
     submit.disabled = false;
     if (!result.ok) { status.textContent = result.message; return; }
 
-    checked = { url: parsed.url, cacheable: result.cacheable };
+    checked = { url: parsed.url, cacheable: result.cacheable, seconds: result.seconds };
     status.textContent = result.cacheable
       ? 'This song can play and be stored for offline use.'
       : "This song can play, but its server doesn't allow storing it, so it will always stream.";
