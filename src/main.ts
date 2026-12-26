@@ -290,8 +290,7 @@ function refreshPlayer(): void {
   const { audio, current } = player;
   const playing = !!current && !audio.paused;
   $('now-title').textContent = current?.title ?? 'Nothing playing';
-  $('now-detail').textContent = current
-    ? `${current.artist} (${player.fromDevice ? 'from this device' : 'streaming'})` : 'Pick a song to start';
+  $('now-detail').textContent = current?.artist ?? 'Pick a song to start';
   $('toggle').classList.toggle('on', playing);
   $('toggle').setAttribute('aria-label', playing ? 'Pause' : 'Play');
   const length = current && Number.isFinite(audio.duration) ? audio.duration : 0;
