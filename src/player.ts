@@ -91,6 +91,14 @@ export class Player {
     return this.step(-1, !this.idle);
   }
 
+  /** Swaps in fresh details, such as new art, after the library is reloaded. */
+  updateSongs(library: Map<string, Song>): void {
+    if (!this.current) return;
+    this.queue = this.queue.map(song => library.get(song.id) ?? song);
+    this.describe(this.current);
+    this.onChange();
+  }
+
   seek(seconds: number): void {
     if (this.loaded && Number.isFinite(this.audio.duration)) {
       this.audio.currentTime = Math.min(Math.max(0, seconds), this.audio.duration);
@@ -212,7 +220,8 @@ export class Player {
     if (!('mediaSession' in navigator)) return;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: song.title, artist: song.artist, album: song.album,
-      artwork: [{ src: new URL('icon-512.png', document.baseURI).href, sizes: '512x512', type: 'image/png' }],
+      artwork: song.art ? [{ src: song.art }]
+        : [{ src: new URL('icon-512.png', document.baseURI).href, sizes: '512x512', type: 'image/png' }],
     });
   }
 

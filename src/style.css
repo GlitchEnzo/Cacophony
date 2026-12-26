@@ -66,6 +66,14 @@ li:hover { background: var(--raised); }
 .open .quiet { font-size: .88rem; }
 .numbered { grid-template-columns: 2.4em minmax(0, 1fr); }
 .numbered .number { grid-row: span 2; align-self: center; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.cover {
+  position: relative; flex: none; display: grid; place-items: center; overflow: hidden; width: 44px; aspect-ratio: 1;
+  border-radius: 4px; background: var(--line); color: var(--quiet); font-size: .95rem; font-weight: 600;
+}
+.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.heading .cover { width: 140px; border-radius: 6px; font-size: 2.6rem; }
+.pictured { grid-template-columns: 44px minmax(0, 1fr); column-gap: 12px; }
+.pictured .cover { grid-row: span 2; }
 .playing .title { color: var(--accent); font-weight: 600; }
 .side { flex: none; display: flex; align-items: center; gap: 10px; padding-right: 8px; }
 .state { color: var(--quiet); font-size: .82rem; }
@@ -82,8 +90,9 @@ footer {
   padding: 12px 20px calc(12px + env(safe-area-inset-bottom)); background: #0b1014; color: #e8eef1;
   border-top: 3px solid #00bbff; color-scheme: dark; --accent: #00bbff; --quiet: #93a4ae; --raised: #141c22; --line: #26323a;
 }
-#now { display: grid; min-width: 0; }
-#now > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#now { display: flex; align-items: center; gap: 10px; min-width: 0; }
+#now-text { display: grid; min-width: 0; }
+#now-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #now-detail { color: var(--quiet); font-size: .85rem; }
 #controls { display: flex; align-items: center; gap: 8px; }
 #controls button { width: 44px; height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
@@ -128,6 +137,7 @@ dialog label { display: grid; gap: 4px; font-size: .9rem; }
   nav a { padding-inline: 8px; }
   #search { flex-basis: 90px; }
   main { padding-inline: 12px; }
+  .heading .cover { width: 96px; font-size: 1.8rem; }
   footer { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding-inline: 14px; }
   #timeline { grid-column: 1 / -1; grid-row: 1; }
   #controls { gap: 4px; }

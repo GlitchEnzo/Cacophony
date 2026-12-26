@@ -11,6 +11,8 @@ export interface Song {
   genre: string;
   disc: number;
   track: number;
+  /** Address of the album's picture. */
+  art?: string;
   /** Bytes, when known. A change means the file on the server was replaced. */
   size?: number;
   /** The server doesn't send CORS headers, so the song can play but can't be saved. */
@@ -19,7 +21,7 @@ export interface Song {
   added?: boolean;
 }
 
-export interface Album { key: string; name: string; artist: string; songs: Song[] }
+export interface Album { key: string; name: string; artist: string; songs: Song[]; art?: string }
 export interface Artist { name: string; albums: Album[] }
 export interface Genre { name: string; artists: Artist[] }
 
@@ -33,15 +35,22 @@ const count = (value: unknown): number => {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 };
 
+const UNKNOWN_ALBUM = 'Unknown album';
+
+function webAddress(address: string, baseUrl: string): URL | null {
+  let url: URL;
+  try { url = new URL(address, baseUrl); } catch { return null; }
+  return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+}
+
 /** Reads one untrusted record. Returns null when it has no usable http(s) address. */
 export function parseSong(raw: unknown, baseUrl: string): Song | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const r = raw as Record<string, unknown>;
   const address = text(r.url, '');
   if (!address) return null;
-  let url: URL;
-  try { url = new URL(address, baseUrl); } catch { return null; }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  const url = webAddress(address, baseUrl);
+  if (!url) return null;
   url.hash = '';
 
   const artist = text(r.artist, 'Unknown artist');
@@ -50,11 +59,13 @@ export function parseSong(raw: unknown, baseUrl: string): Song | null {
     title: text(r.title, guessDetails(url.href).title),
     artist,
     albumArtist: text(r.albumArtist, artist),
-    album: text(r.album, 'Unknown album'),
+    album: text(r.album, UNKNOWN_ALBUM),
     genre: text(r.genre, 'Unknown genre'),
     disc: count(r.disc),
     track: count(r.track),
   };
+  const art = text(r.art, '') && webAddress(text(r.art, ''), baseUrl);
+  if (art) song.art = art.href;
   if (count(r.size)) song.size = count(r.size);
   if (r.streamOnly === true) song.streamOnly = true;
   return song;
@@ -114,6 +125,8 @@ export class Library {
         artist.albums.push(album);
       }
       album.songs.push(song);
+      // Songs without an album are grouped together, but one song's picture isn't right for them all.
+      if (song.art && song.album !== UNKNOWN_ALBUM) album.art ??= song.art;
       let genre = genres.get(song.genre);
       if (!genre) genres.set(song.genre, genre = { name: song.genre, artists: [] });
       if (!genre.artists.includes(artist)) genre.artists.push(artist);
@@ -139,6 +152,12 @@ export class Library {
       songs: this.songs.filter(s => hit(s.title, s.artist, s.album)),
     };
   }
+}
+
+/** Up to two initials, for albums without a picture. */
+export function initials(name: string): string {
+  const letters = name.split(/\s+/).map(word => /[\p{L}\p{N}]/u.exec(word)?.[0] ?? '').filter(Boolean);
+  return letters.slice(0, 2).join('').toUpperCase() || '♪';
 }
 
 export function formatTime(seconds: number): string {

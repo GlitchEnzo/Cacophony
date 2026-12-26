@@ -6,6 +6,9 @@
  *
  * Reads tags from MP3, M4A, FLAC, Ogg and Opus files. Anything missing is guessed from
  * names such as library/Genre/Artist/Album/01 - Title.mp3. Your music is never changed.
+ *
+ * Album art comes from an image such as cover.jpg beside the songs, or else from inside a song.
+ * Small copies go in the "art" folder.
  */
 declare(strict_types=1);
 
@@ -22,6 +25,14 @@ ini_set('memory_limit', '256M');
 const EXTENSIONS = ['mp3', 'm4a', 'flac', 'ogg', 'opus', 'wav'];
 /** Tags, including artwork, larger than this are skipped. */
 const LARGEST_TAG = 32 * 1024 * 1024;
+/** Album art is shrunk to fit a square with sides of this many pixels. */
+const ART_SIZE = 500;
+/** Names for an image beside the songs, best first. */
+const ART_NAMES = ['cover', 'folder', 'front', 'album', 'albumart'];
+/** Opening a picture takes several bytes for every pixel, so a larger one could run out of memory. */
+const MOST_PIXELS = 30_000_000;
+/** Without the GD extension pictures can't be shrunk, and larger ones are skipped. */
+const LARGEST_COPY = 2 * 1024 * 1024;
 const GENRES = [
     'Blues', 'Classic Rock', 'Country', 'Dance', 'Disco', 'Funk', 'Grunge', 'Hip-Hop',
     'Jazz', 'Metal', 'New Age', 'Oldies', 'Other', 'Pop', 'R&B', 'Rap',
@@ -60,6 +71,7 @@ function main(): void
     }
 
     $songs = [];
+    $paths = [];
     $guessed = 0;
     foreach (audio_files($root) as $path) {
         $tags = [];
@@ -72,7 +84,9 @@ function main(): void
             $guessed++;
         }
         $songs[] = describe($path, substr($path, strlen($root) + 1), $tags);
+        $paths[] = $path;
     }
+    $report = add_art($songs, $paths);
 
     $json = json_encode(
         ['generated' => gmdate('c'), 'songs' => $songs],
@@ -86,6 +100,11 @@ function main(): void
     echo 'Wrote ', count($songs), " songs to $output\n";
     if ($guessed) {
         echo "$guessed had no title tag, so their details came from file and folder names.\n";
+    }
+    if ($report !== null) {
+        // Only now, because visitors were still using the old library.json until the swap.
+        remove_old_art($songs);
+        echo $report;
     }
 }
 
@@ -149,6 +168,246 @@ function describe(string $path, string $relative, array $tags): array
     }
     $song['size'] = filesize($path);
     return $song;
+}
+
+// ------------------------------------------------------------------ album art
+
+/** Gives every song of an album the same picture. Returns a summary, or null if art had to be left out. */
+function add_art(array &$songs, array $paths): ?string
+{
+    $albums = [];
+    $namesIn = [];
+    foreach ($songs as $i => $song) {
+        $name = $song['album'] ?? '';
+        // Songs without an album have nothing in common, so each stands alone.
+        $key = $name === '' ? "song $i" : ($song['albumArtist'] ?? $song['artist'] ?? '') . "\0" . $name;
+        $albums[$key][] = $i;
+        $namesIn[dirname($paths[$i])][$name] = true;
+    }
+
+    $total = 0;
+    $without = [];
+    foreach ($albums as $members) {
+        $art = null;
+        foreach (pictures(array_map(fn($i) => $paths[$i], $members), $namesIn) as $data) {
+            try {
+                $art = make_art($data);
+            } catch (RuntimeException $e) {
+                fwrite(STDERR, "Left out the album art: {$e->getMessage()}\n");
+                foreach ($songs as &$song) {
+                    unset($song['art']);
+                }
+                return null;
+            }
+            if ($art !== null) {
+                break;
+            }
+        }
+        $first = $songs[$members[0]];
+        $total += isset($first['album']) ? 1 : 0;
+        if ($art !== null) {
+            foreach ($members as $i) {
+                $songs[$i]['art'] = "art/$art";
+            }
+        } elseif (isset($first['album'])) {
+            $without[] = ($first['albumArtist'] ?? $first['artist'] ?? 'Unknown artist') . ' - ' . $first['album'];
+        }
+    }
+
+    $report = 'Found art for ' . ($total - count($without)) . " of $total albums.\n";
+    if (!can_shrink()) {
+        $report .= "PHP's GD extension is missing, so pictures keep their full size.\n";
+    }
+    if ($without) {
+        $report .= "No art for:\n  " . implode("\n  ", array_slice($without, 0, 20)) . "\n";
+        $report .= count($without) > 20 ? '  and ' . (count($without) - 20) . " more\n" : '';
+    }
+    return $report;
+}
+
+/** The pictures an album could use, best first. Each is read only if those before it didn't work. */
+function pictures(array $paths, array $namesIn): Generator
+{
+    foreach (array_unique(array_map('dirname', $paths)) as $folder) {
+        // An image in a folder of several albums could belong to any of them.
+        if (count($namesIn[$folder]) > 1) {
+            continue;
+        }
+        $image = folder_image($folder);
+        // Album/CD 1 and Album/CD 2 often share the image in Album.
+        if ($image === null && preg_match('/^(cd|dis[ck])[\s_-]*\d+$/i', basename($folder)) && !isset($namesIn[dirname($folder)])) {
+            $image = folder_image(dirname($folder));
+        }
+        if ($image !== null && filesize($image) <= LARGEST_TAG) {
+            yield (string) file_get_contents($image);
+        }
+    }
+    foreach ($paths as $path) {
+        $data = Picture::inside($path);
+        if ($data !== null) {
+            yield $data;
+        }
+    }
+}
+
+function folder_image(string $folder): ?string
+{
+    $best = null;
+    $bestRank = count(ART_NAMES);
+    foreach (scandir($folder) ?: [] as $name) {
+        $rank = array_search(strtolower(pathinfo($name, PATHINFO_FILENAME)), ART_NAMES, true);
+        $isImage = in_array(strtolower(pathinfo($name, PATHINFO_EXTENSION)), ['jpg', 'jpeg', 'png', 'webp', 'gif'], true);
+        if ($rank !== false && $rank < $bestRank && $isImage && is_file("$folder/$name")) {
+            $best = "$folder/$name";
+            $bestRank = $rank;
+        }
+    }
+    return $best;
+}
+
+function can_shrink(): bool
+{
+    return function_exists('imagecreatefromstring') && function_exists('imagejpeg');
+}
+
+/**
+ * Saves a small copy in the art folder and returns its name, or null if the picture can't be used.
+ * The name depends on the picture, so a new picture gets a new address and a repeat scan has nothing to do.
+ */
+function make_art(string $data): ?string
+{
+    $folder = __DIR__ . '/art';
+    $info = @getimagesizefromstring($data);
+    $extension = [IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', IMAGETYPE_GIF => 'gif', IMAGETYPE_WEBP => 'webp'][$info[2] ?? 0] ?? null;
+    if ($extension === null) {
+        return null;
+    }
+    $name = substr(sha1(ART_SIZE . $data), 0, 16) . '.' . (can_shrink() ? 'jpg' : $extension);
+    if (is_file("$folder/$name")) {
+        return $name;
+    }
+    if (can_shrink()) {
+        $data = $info[0] * $info[1] <= MOST_PIXELS ? shrink($data) : null;
+    } elseif (strlen($data) > LARGEST_COPY) {
+        $data = null;
+    }
+    if ($data === null) {
+        return null;
+    }
+    if (!is_dir($folder) && !@mkdir($folder, 0755)) {
+        throw new RuntimeException("couldn't create the folder $folder");
+    }
+    if (@file_put_contents("$folder/$name.new", $data) !== strlen($data) || !rename("$folder/$name.new", "$folder/$name")) {
+        throw new RuntimeException("couldn't write to the folder $folder");
+    }
+    return $name;
+}
+
+function shrink(string $data): ?string
+{
+    $from = @imagecreatefromstring($data);
+    if ($from === false) {
+        return null;
+    }
+    $width = imagesx($from);
+    $height = imagesy($from);
+    $scale = min(1, ART_SIZE / max($width, $height));
+    $newWidth = max(1, (int) round($width * $scale));
+    $newHeight = max(1, (int) round($height * $scale));
+    $to = imagecreatetruecolor($newWidth, $newHeight);
+    imagefill($to, 0, 0, imagecolorallocate($to, 255, 255, 255)); // behind transparent pictures
+    imagecopyresampled($to, $from, 0, 0, 0, 0, $newWidth, $newHeight, $width, $height);
+    ob_start();
+    imagejpeg($to, null, 82);
+    return ob_get_clean() ?: null;
+}
+
+/** Deletes pictures made by earlier scans that no song uses now. Other files in the folder are left alone. */
+function remove_old_art(array $songs): void
+{
+    $used = array_flip(array_column($songs, 'art'));
+    foreach (is_dir(__DIR__ . '/art') ? scandir(__DIR__ . '/art') : [] as $name) {
+        if (preg_match('/^[0-9a-f]{16}\.(jpg|png|gif|webp)$/', $name) && !isset($used["art/$name"])) {
+            unlink(__DIR__ . "/art/$name");
+        }
+    }
+}
+
+/** Catches the picture inside a music file as its tags are read, preferring the front cover. */
+final class Picture
+{
+    /** Off while only the text is needed, so pictures are skipped rather than loaded. */
+    public static bool $wanted = false;
+    private static ?string $data = null;
+    private static bool $isFront = false;
+
+    public static function inside(string $path): ?string
+    {
+        self::$wanted = true;
+        self::$data = null;
+        self::$isFront = false;
+        try {
+            read_tags($path);
+        } catch (Throwable) {
+            // Already reported when the text was read.
+        }
+        self::$wanted = false;
+        return self::$data;
+    }
+
+    public static function offer(string $data, int $kind): void
+    {
+        $isFront = $kind === 3;
+        if ($data !== '' && (self::$data === null || ($isFront && !self::$isFront))) {
+            self::$data = $data;
+            self::$isFront = $isFront;
+        }
+    }
+
+    /** An ID3 frame: text encoding, format, kind, description, then the picture. */
+    public static function from_id3(string $data, int $version): void
+    {
+        $at = $version === 2 ? 4 : strpos($data, "\0", 1);
+        if ($at === false || strlen($data) < $at + 4) {
+            return;
+        }
+        $at += $version === 2 ? 0 : 1;
+        $kind = ord($data[$at++]);
+        if (in_array(ord($data[0]), [1, 2], true)) {
+            // Two bytes a letter, so the end is a pair of zeros.
+            while (substr($data, $at, 2) !== "\0\0") {
+                $at += 2;
+                if ($at >= strlen($data)) {
+                    return;
+                }
+            }
+            $at += 2;
+        } else {
+            $end = strpos($data, "\0", $at);
+            if ($end === false) {
+                return;
+            }
+            $at = $end + 1;
+        }
+        self::offer(substr($data, $at), $kind);
+    }
+
+    /** A FLAC picture block, which Ogg and Opus files use too. */
+    public static function from_flac(string $data): void
+    {
+        $at = 0;
+        $number = function () use ($data, &$at): int {
+            $n = $at + 4 <= strlen($data) ? big_endian(substr($data, $at, 4)) : 0;
+            $at += 4;
+            return $n;
+        };
+        $kind = $number();
+        $at += $number(); // format
+        $at += $number(); // description
+        $at += 16; // width, height, depth and colours
+        $length = $number();
+        self::offer(substr($data, $at, $length), $kind);
+    }
 }
 
 // ------------------------------------------------------------------ tags
@@ -297,7 +556,8 @@ function id3v2_tags($file, string $header): array
         }
         $key = $names[$id] ?? null;
         $unreadable = $version === 4 ? $frameFlags & 0x0C : $frameFlags & 0xC0; // compressed or encrypted
-        if ($key === null || isset($tags[$key]) || $unreadable) {
+        $picture = Picture::$wanted && ($id === 'APIC' || $id === 'PIC');
+        if ($unreadable || ($key === null ? !$picture : isset($tags[$key]))) {
             fseek($file, $length, SEEK_CUR);
             continue;
         }
@@ -311,7 +571,11 @@ function id3v2_tags($file, string $header): array
         } elseif ($frameFlags & 0x20) {
             $data = substr($data, 1);
         }
-        $tags[$key] = id3_text($data);
+        if ($picture) {
+            Picture::from_id3($data, $version);
+        } else {
+            $tags[$key] = id3_text($data);
+        }
     }
     if ($own) {
         fclose($file);
@@ -352,16 +616,23 @@ function id3v1_tags($file): array
 
 function flac_tags($file): array
 {
+    $tags = [];
     do {
         $header = take($file, 4);
         $type = ord($header[0]) & 0x7F;
         $length = big_endian(substr($header, 1));
         if ($type === 4) {
-            return vorbis_comments(take($file, $length));
+            $tags = vorbis_comments(take($file, $length));
+            if (!Picture::$wanted) {
+                return $tags;
+            }
+        } elseif ($type === 6 && Picture::$wanted) {
+            Picture::from_flac(take($file, $length));
+        } else {
+            fseek($file, $length, SEEK_CUR);
         }
-        fseek($file, $length, SEEK_CUR);
     } while (!(ord($header[0]) & 0x80));
-    return [];
+    return $tags;
 }
 
 /** The second packet of an Ogg stream holds the comments, and may span many pages. */
@@ -423,9 +694,12 @@ function vorbis_comments(string $data): array
         $length = $number();
         $parts = explode('=', substr($data, $at, $length), 2);
         $at += $length;
-        $key = $names[strtoupper($parts[0])] ?? null;
+        $name = strtoupper($parts[0]);
+        $key = $names[$name] ?? null;
         if ($key !== null && isset($parts[1])) {
             $tags[$key] ??= $parts[1];
+        } elseif (Picture::$wanted && $name === 'METADATA_BLOCK_PICTURE' && isset($parts[1])) {
+            Picture::from_flac((string) base64_decode($parts[1]));
         }
     }
     return $tags;
@@ -459,6 +733,11 @@ function mp4_tags($file, int $from, int $until): array
             $tags += mp4_tags($file, $body, $end);
         } elseif ($type === 'meta') {
             $tags += mp4_tags($file, $body + 4, $end);
+        } elseif ($type === 'covr' && Picture::$wanted && $end - $body >= 16) {
+            // May hold several "data" boxes. The first is the main picture.
+            fseek($file, $body);
+            $value = take($file, $end - $body);
+            Picture::offer(substr($value, 16, max(0, big_endian(substr($value, 0, 4)) - 16)), 3);
         } elseif (isset($names[$type]) && $end - $body >= 16) {
             // A "data" box: 8 bytes of header, 4 of type, 4 of language, then the value.
             fseek($file, $body);

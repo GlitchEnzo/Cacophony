@@ -25,12 +25,23 @@ If TypeScript reports that `lib.d.ts` is missing on Windows, the project's folde
    php ~/music.example.com/scan.php
    ```
 
-   It needs PHP 8.1 or newer. It reads the tags from MP3, M4A, FLAC, Ogg and Opus files and writes `library.json`.
+   It needs PHP 8.1 or newer. It reads the tags from MP3, M4A, FLAC, Ogg and Opus files and writes `library.json`. It also puts small copies of the album art in a folder named `art`.
 5. Run the scan again after adding, replacing or removing music, or add it as a cron job in the DreamHost panel. Opening `scan.php` in a browser is refused on purpose.
 
 Songs without tags are named from `library/Genre/Artist/Album/01 - Title.mp3`.
 
 Without a password, anyone who finds the address can download the music. DreamHost can password-protect the whole site folder.
+
+## Album art
+
+The scan looks for art in this order:
+
+1. An image beside the songs named `cover`, `folder`, `front`, `album` or `albumart` (JPG, PNG, WebP or GIF). It is skipped if the folder holds songs from several albums. For folders such as `Album/CD 1`, the image can be in `Album`.
+2. The picture inside a song.
+
+Albums with neither show their initials, and the scan lists them. To add or change a picture, put a `cover.jpg` in the album's folder and scan again.
+
+Shrinking pictures needs PHP's GD extension. Without it, pictures keep their full size and any over 2 MB are skipped.
 
 ## How storing works
 
@@ -40,6 +51,7 @@ Every song stored on the device is either **cached** or **saved**. Both play off
 - "Save" stores a song and never removes it to make room. Clicking "Saved" turns it back into a cached song.
 - Stored songs stay under a limit, 2 GB unless you change it in Settings. The least recently played cached songs go first.
 - If a file on the server changes size, the next scan makes the player drop its copy. Saved songs are downloaded again right away, cached ones the next time they play.
+- Album art is stored apart from the songs, because an album shares one picture. It's stored when it's first shown, or along with one of the album's songs. It doesn't count towards the limit. "Remove all stored songs" clears it, and art the library no longer uses is removed automatically.
 
 ## Picking up where you left off
 
@@ -57,6 +69,7 @@ Added songs live in that one browser. Use Export and Import in Settings to move 
 |---|---|
 | `src/library.ts` | Reading, grouping and searching songs |
 | `src/cache.ts`, `src/download.worker.ts` | Storing songs and staying under the limit |
+| `src/art.ts` | Storing album art |
 | `src/player.ts` | Queue, playback and media keys |
 | `src/session.ts` | Remembering the page, queue and place in the song |
 | `src/probe.ts` | Checking links before adding them |

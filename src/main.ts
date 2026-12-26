@@ -1,7 +1,8 @@
 import './style.css';
+import { clearArt, pruneArt, storeArt } from './art';
 import { type SaveResult, SongCache } from './cache';
 import { Db } from './db';
-import { type Album, type Artist, formatSize, formatTime, type Genre, guessDetails, Library, parseLibrary, parseSong, type Song } from './library';
+import { type Album, type Artist, formatSize, formatTime, type Genre, guessDetails, initials, Library, parseLibrary, parseSong, type Song } from './library';
 import { Player, type Repeat } from './player';
 import { checkLink } from './probe';
 import { lastPage, lastPageBeforeSearch, lastQueue, savePage, savePageBeforeSearch, savePlace, saveQueue } from './session';
@@ -63,17 +64,32 @@ async function keepSongs(songs: Song[]): Promise<void> {
 const to = (...parts: string[]) => '#/' + parts.map(encodeURIComponent).join('/');
 
 function heading(title: string, detail: string, ...actions: Child[]): HTMLElement {
-  return h('div', { className: 'heading' },
+  return pictureHeading(null, title, detail, ...actions);
+}
+function pictureHeading(picture: Child, title: string, detail: string, ...actions: Child[]): HTMLElement {
+  return h('div', { className: 'heading' }, picture,
     h('div', {}, h('h1', {}, title), h('p', { className: 'quiet' }, detail)), ...actions);
 }
 
-function linkRow(title: string, detail: string, href: string): HTMLLIElement {
-  return h('li', {}, h('a', { className: 'open', href },
+/** An album's picture over its initials, which show when there is no picture or it can't load. */
+function cover(name: string, art: string | undefined): HTMLElement {
+  const box = h('span', { className: 'cover', ariaHidden: 'true' }, initials(name));
+  if (art) {
+    const image = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
+    image.onerror = () => image.remove();
+    image.src = art;
+    box.append(image);
+  }
+  return box;
+}
+
+function linkRow(title: string, detail: string, href: string, picture: Child = null): HTMLLIElement {
+  return h('li', {}, h('a', { className: picture ? 'open pictured' : 'open', href }, picture,
     h('span', { className: 'title' }, title), h('span', { className: 'quiet' }, detail)));
 }
 const genreRow = (g: Genre) => linkRow(g.name, plural(g.artists.length, 'artist'), to('genre', g.name));
 const artistRow = (a: Artist) => linkRow(a.name, plural(a.albums.length, 'album'), to('artist', a.name));
-const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.length, 'song')}`, to('album', a.artist, a.name));
+const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.length, 'song')}`, to('album', a.artist, a.name), cover(a.name, a.art));
 
 /** The song rows on screen, refreshed in place as playback and saving progress. */
 let songRows: { song: Song; row: HTMLElement; state: HTMLElement; keep: HTMLButtonElement }[] = [];
@@ -118,7 +134,8 @@ function albumPage(album: Album): Child[] {
   const play = h('button', { type: 'button', className: 'primary', onclick: () => void player.start(album.songs, 0) }, 'Play album');
   const keep = h('button', { type: 'button', onclick: () => void keepSongs(savable) }, 'Save album');
   return [
-    heading(album.name, `${album.artist}, ${plural(album.songs.length, 'song')}`, play, !!cache && savable.length > 0 && keep),
+    pictureHeading(cover(album.name, album.art), album.name, `${album.artist}, ${plural(album.songs.length, 'song')}`,
+      h('span', { className: 'row' }, play, !!cache && savable.length > 0 && keep)),
     songList(album.songs, true),
   ];
 }
@@ -178,6 +195,7 @@ function settingsPage(): Child[] {
       if (!confirm('Remove every stored song from this device, both cached and saved? Your library stays, and songs will stream again.')) return;
       player.stop();
       await store.clear();
+      await clearArt();
     };
     page.push(h('section', { className: 'panel' }, h('h2', {}, 'Storage'), usage, bar,
       h('p', { className: 'quiet' }, 'Songs are cached as you play them, and the least recently played make room for new ones. Saved songs are never removed to make room.'),
@@ -338,9 +356,17 @@ function connectVolume(): void {
 
 function connectControls(): void {
   let shownId: string | undefined;
+  let shownArt: string | undefined;
   player.onChange = () => {
     refreshPlayer();
-    if (player.current?.id !== shownId) { shownId = player.current?.id; refreshRows(); }
+    const { current } = player;
+    if (current?.id === shownId && current?.art === shownArt) return;
+    shownId = current?.id;
+    shownArt = current?.art;
+    const box = $('now-cover');
+    box.hidden = !current;
+    box.replaceChildren(...current ? [cover(current.album, current.art)] : []);
+    refreshRows();
   };
   player.onProblem = toast;
   $('toggle').onclick = () => player.toggle();
@@ -410,7 +436,13 @@ function restoreQueue(): void {
 
 function rebuild(): void {
   library = new Library(served, added);
+  player.updateSongs(library.byId);
   render();
+}
+
+/** Songs on the device have their album art there too, so both show offline. */
+function storeSongArt(): void {
+  void storeArt(library.songs.filter(s => cache?.has(s.id)).map(s => s.art)).catch(() => {});
 }
 
 async function saveAdded(songs: Song[]): Promise<void> {
@@ -508,6 +540,8 @@ async function loadLibrary(): Promise<void> {
     rebuild();
     void db?.put('settings', { id: 'library', value: data });
     await cache?.reconcile(library.byId);
+    storeSongArt();
+    if (served.length) await pruneArt(new Set(library.songs.map(s => s.art))).catch(() => {});
   } catch (error) {
     libraryNote = `Couldn't load the library. ${message(error)}`;
     if (served.length) toast(navigator.onLine ? `Showing the last copy of your library. ${message(error)}` : 'You’re offline. Showing the last copy of your library.');
@@ -533,7 +567,7 @@ async function start(): Promise<void> {
   $('volume-box').hidden = player.audio.volume !== 0.5;
   player.audio.volume = volume;
   setRepeat(await db?.setting<Repeat>('repeat', 'off').catch(() => 'off' as const) ?? 'off');
-  if (cache) cache.onChange = () => { refreshRows(); refreshSettings(); };
+  if (cache) cache.onChange = () => { refreshRows(); refreshSettings(); storeSongArt(); };
   connectControls();
   rememberSession();
   connectAddDialog();

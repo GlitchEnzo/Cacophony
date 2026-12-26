@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTime, guessDetails, Library, parseLibrary, parseSong, type Song } from '../src/library';
+import { formatTime, guessDetails, initials, Library, parseLibrary, parseSong, type Song } from '../src/library';
 
 const base = 'https://music.example.com/library.json';
 const song = (url: string, more: Record<string, unknown> = {}): Song => parseSong({ url, ...more }, base)!;
@@ -65,6 +65,20 @@ describe('Library', () => {
     expect(library.search('constructor').songs).toHaveLength(1);
     expect(library.search('  ').songs).toHaveLength(0);
   });
+});
+
+it('album art', () => {
+  const base = 'https://music.example/library.json';
+  const [a, b, c, d] = parseLibrary({ songs: [
+    { url: '1.mp3', album: 'X', artist: 'A', track: 1 }, { url: '2.mp3', album: 'X', artist: 'A', track: 2, art: 'art/x.jpg' },
+    { url: '3.mp3', art: 'art/loose.jpg' }, { url: '4.mp3', art: 'javascript:alert(1)' },
+  ] }, base);
+  expect([a, b, c, d].map(s => s!.art)).toEqual([undefined, 'https://music.example/art/x.jpg', 'https://music.example/art/loose.jpg', undefined]);
+  const albums = new Library([a!, b!, c!, d!]).albums;
+  expect(albums.map(x => [x.name, x.art])).toEqual([['Unknown album', undefined], ['X', 'https://music.example/art/x.jpg']]);
+});
+it('initials', () => {
+  expect(['Night Bus', 'the wall (live) 2', '"Heroes"', 'Ágætis', '1989', '???', ''].map(initials)).toEqual(['NB', 'TW', 'H', 'Á', '1', '♪', '♪']);
 });
 
 it('formatTime', () => {

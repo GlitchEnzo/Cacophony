@@ -31,10 +31,11 @@ function sampleMusic(): Plugin {
   const root = resolve('sample');
   const types: Record<string, string> = {
     '.json': 'application/json', '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.m4a': 'audio/mp4',
+    '.jpg': 'image/jpeg',
   };
   const serve = (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
-    if (path !== '/library.json' && !path.startsWith('/library/')) return next();
+    if (path !== '/library.json' && !/^\/(library|art)\//.test(path)) return next();
     let file: string, size: number;
     try {
       file = join(root, decodeURIComponent(path));
