@@ -75,6 +75,15 @@ li:hover { background: var(--raised); }
 }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .heading .cover { width: 140px; border-radius: 6px; font-size: 2.6rem; }
+/* Two sit corner to corner, three in a triangle and four in a square. */
+.covers { position: relative; width: 44px; aspect-ratio: 1; }
+.covers .cover { position: absolute; width: 26px; border-radius: 3px; box-shadow: 0 0 0 1.5px var(--page); font-size: .6rem; }
+.covers .cover:nth-child(2) { right: 0; }
+.covers .cover:nth-child(n + 3) { bottom: 0; }
+.covers .cover:nth-child(3):last-child { left: 9px; }
+.covers .cover:nth-child(4) { right: 0; }
+.covers .cover:first-child:nth-last-child(2), .covers .cover:nth-child(2):last-child { width: 30px; }
+.covers .cover:nth-child(2):last-child { bottom: 0; }
 .pictured { grid-template-columns: 56px minmax(0, 1fr) auto; }
 .songs li { contain-intrinsic-height: auto 79px; }
 .playing .title { color: var(--accent); font-weight: 600; }

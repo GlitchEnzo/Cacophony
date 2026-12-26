@@ -83,6 +83,12 @@ function cover(name: string, art: string | undefined): HTMLElement {
   return box;
 }
 
+/** Up to four of an artist's albums, overlapping in the space of one. */
+function covers(albums: Album[]): HTMLElement {
+  const [first, ...rest] = albums.slice(0, 4).map(a => cover(a.name, a.art));
+  return first && !rest.length ? first : h('span', { className: 'covers' }, first ?? null, ...rest);
+}
+
 /** A title with quieter lines below it. */
 const stack = (title: string, ...details: string[]) => h('span', { className: 'stack' },
   h('span', { className: 'title' }, title), ...details.map(line => h('span', { className: 'quiet' }, line)));
@@ -94,7 +100,7 @@ function linkRow(title: string, detail: string, href: string, picture: Child = n
     stack(title, detail), lengthLabel(seconds)));
 }
 const genreRow = (g: Genre) => linkRow(g.name, plural(g.artists.length, 'artist'), to('genre', g.name));
-const artistRow = (a: Artist) => linkRow(a.name, plural(a.albums.length, 'album'), to('artist', a.name));
+const artistRow = (a: Artist) => linkRow(a.name, plural(a.albums.length, 'album'), to('artist', a.name), covers(a.albums));
 const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.length, 'song')}`, to('album', a.artist, a.name), cover(a.name, a.art), a.seconds);
 
 /** The song rows on screen, refreshed in place as playback and saving progress. */
