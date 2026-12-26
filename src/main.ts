@@ -4,7 +4,7 @@ import { Db } from './db';
 import { type Album, type Artist, formatSize, formatTime, type Genre, guessDetails, Library, parseLibrary, parseSong, type Song } from './library';
 import { Player, type Repeat } from './player';
 import { checkLink } from './probe';
-import { lastPage, lastQueue, savePage, savePlace, saveQueue } from './session';
+import { lastPage, lastPageBeforeSearch, lastQueue, savePage, savePageBeforeSearch, savePlace, saveQueue } from './session';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -220,6 +220,7 @@ function settingsPage(): Child[] {
 let refreshSettings: () => void = () => {};
 
 let pageBeforeSettings = lastPage() || '#/genres';
+let pageBeforeSearch = lastPageBeforeSearch() || '#/genres';
 
 function render(): void {
   let parts: string[];
@@ -356,10 +357,18 @@ function connectControls(): void {
 
   searchBox.oninput = () => {
     const query = searchBox.value.trim();
-    const target = query ? to('search', query) : '#/genres';
-    // One history entry per search, not one per letter.
-    if (location.hash.startsWith('#/search/')) { history.replaceState(null, '', target); render(); }
-    else if (query) location.hash = target;
+    const isSearch = (hash: string) => hash.startsWith('#/search/');
+    if (isSearch(location.hash)) {
+      // One history entry per search, not one per letter. Clearing the box leads back to where the search began.
+      history.replaceState(null, '', query ? to('search', query) : pageBeforeSearch);
+      render();
+      if (!query) view.scrollTop = 0;
+    } else if (query) {
+      // From Settings, go back to the page before it, unless that was itself a search.
+      const from = location.hash === '#/settings' ? pageBeforeSettings : location.hash;
+      if (!isSearch(from)) savePageBeforeSearch(pageBeforeSearch = from);
+      location.hash = to('search', query);
+    }
   };
   document.addEventListener('keydown', event => {
     const target = event.target as HTMLElement;

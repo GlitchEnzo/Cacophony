@@ -33,13 +33,16 @@ function read(name: string): unknown {
 }
 
 export const savePage = (hash: string): void => write('page', hash);
+export const savePageBeforeSearch = (hash: string): void => write('before-search', hash);
 export const saveQueue = (songs: Song[]): void => write('queue', songs.map(s => s.id));
 export const savePlace = (place: Place): void => write('place', place);
 
-export function lastPage(): string {
-  const page = read('page');
+function readPage(name: string): string {
+  const page = read(name);
   return typeof page === 'string' && page.startsWith('#/') ? page : '';
 }
+export const lastPage = (): string => readPage('page');
+export const lastPageBeforeSearch = (): string => readPage('before-search');
 export function lastQueue(library: Map<string, Song>): Resume | null {
   const ids = read('queue');
   const place = read('place') as Place | null;
