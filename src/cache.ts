@@ -26,6 +26,9 @@ export function planEviction(entries: CacheEntry[], cap: number, protectedIds: S
   return total <= cap ? remove : null;
 }
 
+/** Songs the user asked to save are recorded under this until they're stored, so closing the page doesn't lose them. */
+const UNFINISHED = 'save:';
+
 interface Job { song: Song; keep: boolean; finish: (result: SaveResult) => void; promise: Promise<SaveResult> }
 
 export class SongCache {
@@ -40,6 +43,9 @@ export class SongCache {
   private active: Job | null = null;
   private activeNumber = 0;
   private readonly results = new Map<number, (r: DownloadResult) => void>();
+  /** Closing the page can cut a download off, which mustn't count as a failure. */
+  private leaving = false;
+  private lastRecorded = 0;
 
   private constructor(
     private readonly db: Db,
@@ -50,6 +56,9 @@ export class SongCache {
       this.results.get(e.data.job)?.(e.data);
       this.results.delete(e.data.job);
     };
+    window.addEventListener('pagehide', () => { this.leaving = true; });
+    window.addEventListener('pageshow', () => { this.leaving = false; });
+    window.addEventListener('online', () => void this.run());
   }
 
   static async open(db: Db): Promise<SongCache> {
@@ -100,15 +109,28 @@ export class SongCache {
     this.onChange();
   }
 
-  /** Saves a song and keeps it until the user says otherwise. */
+  /** Ids of songs the user asked to save that weren't stored yet, on this visit or an earlier one, oldest first. */
+  async unfinished(): Promise<string[]> {
+    const rows = await this.db.settingsUnder(UNFINISHED);
+    return rows.sort((a, b) => Number(a.value) - Number(b.value)).map(r => r.id.slice(UNFINISHED.length));
+  }
+
+  /** Saves a song and keeps it until the user says otherwise. Offline, it waits for a connection. */
   async keep(song: Song): Promise<SaveResult> {
-    if (!this.has(song.id)) return this.enqueue(song, true);
+    if (!this.has(song.id)) {
+      // Later than the one before, even within a millisecond, so the order is kept too.
+      this.lastRecorded = Math.max(Date.now(), this.lastRecorded + 1);
+      this.db.put('settings', { id: UNFINISHED + song.id, value: this.lastRecorded }).catch(() => {});
+      return this.enqueue(song, true);
+    }
     await this.setPinned(song.id, true);
+    this.forget(song.id);
     return 'saved';
   }
 
   /** A stored copy stays until space is needed. A download that hasn't finished is cancelled. */
   async release(id: string): Promise<void> {
+    this.forget(id);
     const playing = id === this.playingId; // and so cached anyway
     for (const job of this.pending.filter(j => j.song.id === id)) {
       job.keep = false;
@@ -122,6 +144,7 @@ export class SongCache {
   }
 
   async remove(id: string): Promise<void> {
+    this.forget(id);
     for (const job of this.pending.filter(j => j.song.id === id)) this.drop(job, 'aborted');
     if (this.active?.song.id === id) this.abortActive();
     const entry = this.entries.get(id);
@@ -134,7 +157,7 @@ export class SongCache {
   }
 
   async clear(): Promise<void> {
-    const ids = new Set([...this.entries.keys(), ...this.pending.map(j => j.song.id)]);
+    const ids = new Set([...this.entries.keys(), ...this.pending.map(j => j.song.id), ...await this.unfinished()]);
     if (this.active) ids.add(this.active.song.id);
     for (const id of ids) await this.remove(id);
   }
@@ -188,6 +211,11 @@ export class SongCache {
     return promise;
   }
 
+  /** The song no longer needs saving on the next visit. */
+  private forget(id: string): void {
+    this.db.delete('settings', UNFINISHED + id).catch(() => {});
+  }
+
   private abortActive(): void {
     this.worker.postMessage({ abort: this.activeNumber } satisfies DownloadRequest);
   }
@@ -200,7 +228,8 @@ export class SongCache {
 
   private async run(): Promise<void> {
     if (this.active) return;
-    while (this.active = this.pending.shift() ?? null) {
+    // Offline, everything waits. The "online" event starts it again.
+    while (this.active = navigator.onLine ? this.pending.shift() ?? null : null) {
       this.onChange();
       const job: Job = this.active;
       let result: SaveResult;
@@ -209,6 +238,12 @@ export class SongCache {
         // The user may have changed their mind while the copy was being recorded.
         if (result === 'saved') await this.setPinned(job.song.id, job.keep);
       } catch { result = 'network'; }
+      if (result === 'network') {
+        // The browser can take a moment to notice that the connection is gone.
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (!navigator.onLine) { this.pending.unshift(job); continue; }
+      }
+      if (job.keep && !this.leaving) this.forget(job.song.id);
       job.finish(result);
     }
     this.onChange();

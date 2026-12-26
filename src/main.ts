@@ -617,6 +617,17 @@ async function loadLibrary(): Promise<void> {
   }
 }
 
+/** Carries on saving what an earlier visit didn't finish. Only one tab at a time does, so nothing downloads twice. */
+function resumeSaving(): void {
+  if (!cache) return;
+  const store = cache;
+  void navigator.locks.request('cacophony-saving', async () => {
+    const songs = (await store.unfinished()).map(id => library.byId.get(id)).filter(s => s !== undefined);
+    void keepSongs(songs);
+    return new Promise<never>(() => {}); // holds the lock until this tab closes
+  }).catch((error: unknown) => console.warn("Couldn't resume saving", error));
+}
+
 async function start(): Promise<void> {
   try {
     db = await Db.open();
@@ -654,6 +665,7 @@ async function start(): Promise<void> {
   restoreQueue();
   await loadLibrary();
   restoreQueue(); // for when there was no earlier copy of the library
+  resumeSaving();
 }
 
 void start();

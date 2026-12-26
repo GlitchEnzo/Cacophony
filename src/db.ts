@@ -54,6 +54,11 @@ export class Db {
     return row ? row.value as T : fallback;
   }
 
+  /** Every setting whose id starts with these characters. */
+  settingsUnder(prefix: string): Promise<Stores['settings'][]> {
+    return done(this.db.transaction('settings').objectStore('settings').getAll(IDBKeyRange.bound(prefix, prefix + '\uffff')));
+  }
+
   private write(store: StoreName, work: (s: IDBObjectStore) => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const tx = this.db.transaction(store, 'readwrite');
