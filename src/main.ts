@@ -83,11 +83,15 @@ function cover(name: string, art: string | undefined): HTMLElement {
   return box;
 }
 
+/** A title with quieter lines below it. */
+const stack = (title: string, ...details: string[]) => h('span', { className: 'stack' },
+  h('span', { className: 'title' }, title), ...details.map(line => h('span', { className: 'quiet' }, line)));
+
 const lengthLabel = (seconds: number | undefined) => seconds ? h('span', { className: 'length' }, formatTime(seconds)) : null;
 
 function linkRow(title: string, detail: string, href: string, picture: Child = null, seconds?: number): HTMLLIElement {
   return h('li', {}, h('a', { className: picture ? 'open pictured' : 'open', href }, picture,
-    h('span', { className: 'title' }, title), h('span', { className: 'quiet' }, detail), lengthLabel(seconds)));
+    stack(title, detail), lengthLabel(seconds)));
 }
 const genreRow = (g: Genre) => linkRow(g.name, plural(g.artists.length, 'artist'), to('genre', g.name));
 const artistRow = (a: Artist) => linkRow(a.name, plural(a.albums.length, 'album'), to('artist', a.name));
@@ -96,9 +100,9 @@ const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.le
 /** The song rows on screen, refreshed in place as playback and saving progress. */
 let songRows: { song: Song; row: HTMLElement; state: HTMLElement; keep: HTMLButtonElement }[] = [];
 
-/** Numbered rows are for an album's own page, where a picture on each would only repeat. */
+/** Numbered rows are for an album's own page, where its picture and name on each would only repeat. */
 function songList(songs: Song[], numbered = false): HTMLUListElement {
-  return h('ul', {}, ...songs.map((song, index) => {
+  return h('ul', { className: numbered ? '' : 'songs' }, ...songs.map((song, index) => {
     const state = h('span', { className: 'state' });
     const keep = h('button', { className: 'keep', type: 'button' }, 'Save');
     keep.onclick = () => {
@@ -107,8 +111,7 @@ function songList(songs: Song[], numbered = false): HTMLUListElement {
     };
     const open = h('button', { className: numbered ? 'open numbered' : 'open pictured', type: 'button' },
       numbered ? h('span', { className: 'number' }, song.track ? String(song.track) : '') : cover(song.album, song.art),
-      h('span', { className: 'title' }, song.title),
-      h('span', { className: 'quiet' }, numbered ? song.artist : `${song.artist}, ${song.album}`),
+      numbered ? stack(song.title, song.artist) : stack(song.title, song.artist, song.album),
       lengthLabel(song.seconds));
     open.onclick = () => void player.start(songs, index);
     const row = h('li', {}, open, h('div', { className: 'side' }, state, keep));
@@ -236,7 +239,7 @@ function settingsPage(): Child[] {
       h('button', { type: 'button', className: 'primary', onclick: () => openAddDialog() }, 'Add song'),
       h('button', { type: 'button', onclick: () => file.click() }, 'Import'), exportButton, file),
     h('ul', {}, ...added.map(song => h('li', {},
-      h('div', { className: 'open' }, h('span', { className: 'title' }, song.title), h('span', { className: 'quiet' }, song.url)),
+      h('div', { className: 'open' }, stack(song.title, song.url)),
       h('button', { type: 'button', className: 'keep', ariaLabel: `Remove ${song.title}`, onclick: () => void removeAdded(song) }, 'Remove'))))));
   return page;
 }
@@ -315,6 +318,7 @@ function refreshPlayer(): void {
   const playing = !!current && !audio.paused;
   $('now-title').textContent = current?.title ?? 'Nothing playing';
   $('now-detail').textContent = current?.artist ?? 'Pick a song to start';
+  $('now-album').textContent = current?.album ?? '';
   $('toggle').classList.toggle('on', playing);
   $('toggle').setAttribute('aria-label', playing ? 'Pause' : 'Play');
   const length = current && Number.isFinite(audio.duration) ? audio.duration : 0;
