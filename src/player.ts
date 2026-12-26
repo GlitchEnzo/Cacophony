@@ -18,8 +18,8 @@ export class Player {
   private loaded = false;
   /** Where to start once the song's length is known. */
   private startAt = 0;
-  /** Brought back from the last visit and not played yet. */
-  private restored = false;
+  /** Chosen while paused, by skipping or from the last visit, and not played yet. */
+  private cued = false;
 
   constructor(private readonly cache: SongCache | null) {
     const { audio } = this;
@@ -28,7 +28,7 @@ export class Player {
       audio.addEventListener(name, () => this.onChange());
     }
     audio.addEventListener('playing', () => { this.failures = 0; });
-    audio.addEventListener('ended', () => void this.next());
+    audio.addEventListener('ended', () => void this.step(1, true));
     audio.addEventListener('error', () => void this.recover());
     audio.addEventListener('loadedmetadata', () => {
       if (this.startAt) audio.currentTime = this.startAt;
@@ -66,30 +66,34 @@ export class Player {
 
   private resume(): void {
     if (!this.current) return;
-    if (this.audio.hasAttribute('src')) this.play();
+    if (this.loaded) this.play();
     else void this.load(this.index, this.startAt);
   }
 
-  next(): Promise<void> { return this.step(1); }
+  /** Paused by the user, rather than for a moment while the next song loads. */
+  private get idle(): boolean { return this.cued || (this.loaded && this.audio.paused); }
+
+  /** Skipping while paused stays paused. */
+  next(): Promise<void> { return this.step(1, !this.idle); }
 
   /** Restarts the song first, like most players, unless it has only just begun. */
   previous(): Promise<void> {
-    if (this.position > 3 || this.index <= 0) {
+    if (this.audio.ended || this.position > 3 || this.index <= 0) {
       this.seek(0);
       return Promise.resolve();
     }
-    return this.step(-1);
+    return this.step(-1, !this.idle);
   }
 
   seek(seconds: number): void {
-    if (Number.isFinite(this.audio.duration)) {
+    if (this.loaded && Number.isFinite(this.audio.duration)) {
       this.audio.currentTime = Math.min(Math.max(0, seconds), this.audio.duration);
-    }
+    } else this.startAt = Math.max(0, seconds);
   }
 
   stop(): void {
     this.turn++;
-    this.loaded = this.restored = false;
+    this.loaded = this.cued = false;
     this.startAt = 0;
     this.audio.pause();
     this.audio.removeAttribute('src');
@@ -102,12 +106,12 @@ export class Player {
     this.onChange();
   }
 
-  private async step(direction: 1 | -1): Promise<void> {
+  private async step(direction: 1 | -1, play: boolean): Promise<void> {
     let index = this.index + direction;
     if (!navigator.onLine && this.cache) {
       while (this.queue[index] && !this.cache.has(this.queue[index]!.id)) index += direction;
     }
-    if (this.queue[index]) await this.load(index);
+    if (this.queue[index]) await this.load(index, 0, play);
     else this.onChange();
   }
 
@@ -118,7 +122,7 @@ export class Player {
     this.index = index;
     this.loaded = false;
     this.startAt = startAt;
-    this.restored = !play;
+    this.cued = !play;
     this.audio.pause();
     if (this.cache) this.cache.playingId = song.id;
     this.onChange();
@@ -150,8 +154,8 @@ export class Player {
   }
 
   private play(): void {
-    if (this.restored) {
-      this.restored = false;
+    if (this.cued) {
+      this.cued = false;
       this.audio.preload = 'auto';
       this.saveAhead();
     }
@@ -166,7 +170,7 @@ export class Player {
   private async recover(): Promise<void> {
     const song = this.current;
     if (!song || !this.audio.hasAttribute('src')) return;
-    if (this.restored) {
+    if (this.cued) {
       // Nobody asked for sound yet, so stay quiet. Pressing play tries again.
       const { position } = this;
       this.audio.removeAttribute('src');
@@ -183,7 +187,7 @@ export class Player {
       return;
     }
     this.onProblem(`Couldn't play “${song.title}”.`);
-    if (++this.failures < Math.min(this.queue.length, 5)) await this.next();
+    if (++this.failures < Math.min(this.queue.length, 5)) await this.step(1, true);
   }
 
   private releaseUrl(): void {
