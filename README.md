@@ -60,7 +60,7 @@ Shrinking pictures needs PHP's GD extension. Without it, pictures keep their ful
 Every song stored on the device is either **cached** or **saved**. Both play offline and count towards the limit.
 
 - A song is cached as you play it, and the next song in the queue is cached ahead of time. A song that isn't stored yet streams while a second download caches it, so its first play can use up to twice the data.
-- "Save" stores a song and never removes it to make room. Clicking "Saved" turns it back into a cached song.
+- "Save" stores a song and never removes it to make room. Clicking "Saved" turns it back into a cached song. Songs waiting to download are listed at the top of the Offline tab, where they can be cancelled.
 - Stored songs stay under a limit, 2 GB unless you change it in Settings. The least recently played cached songs go first.
 - If a file on the server changes size, the next scan makes the player drop its copy. Saved songs are downloaded again right away, cached ones the next time they play.
 - Album art is stored apart from the songs, because an album shares one picture. It's stored when it's first shown, or along with one of the album's songs. It doesn't count towards the limit. "Remove all stored songs" clears it, and art the library no longer uses is removed automatically.

@@ -65,7 +65,12 @@ export class SongCache {
 
   has(id: string): boolean { return this.entries.has(id); }
   isPinned(id: string): boolean { return this.entries.get(id)?.pinned ?? false; }
-  isSaving(id: string): boolean { return this.active?.song.id === id || this.pending.some(j => j.song.id === id); }
+  isDownloading(id: string): boolean { return this.active?.song.id === id; }
+  isWaiting(id: string): boolean { return this.pending.some(j => j.song.id === id); }
+  /** Songs the user asked to save that aren't stored yet, in the order they'll download. */
+  get queue(): Song[] {
+    return [...this.active ? [this.active] : [], ...this.pending].filter(j => j.keep && !this.has(j.song.id)).map(j => j.song);
+  }
   get used(): number { return this.total(() => true); }
   get pinnedSize(): number { return this.total(e => e.pinned); }
   get count(): number { return this.entries.size; }
@@ -92,28 +97,33 @@ export class SongCache {
   saveSoon(songs: Song[]): void {
     for (const job of this.pending.filter(j => !j.keep)) this.drop(job, 'aborted');
     for (const song of songs) if (!song.streamOnly && !this.has(song.id)) void this.enqueue(song, false);
+    this.onChange();
   }
 
   /** Saves a song and keeps it until the user says otherwise. */
   async keep(song: Song): Promise<SaveResult> {
-    if (!this.has(song.id)) {
-      const result = await this.enqueue(song, true);
-      if (result !== 'saved') return result;
-    }
+    if (!this.has(song.id)) return this.enqueue(song, true);
     await this.setPinned(song.id, true);
     return 'saved';
   }
 
-  /** The copy stays until space is needed. */
+  /** A stored copy stays until space is needed. A download that hasn't finished is cancelled. */
   async release(id: string): Promise<void> {
-    for (const job of this.pending.filter(j => j.song.id === id)) this.drop(job, 'aborted');
-    if (this.active?.song.id === id) this.active.keep = false;
+    const playing = id === this.playingId; // and so cached anyway
+    for (const job of this.pending.filter(j => j.song.id === id)) {
+      job.keep = false;
+      if (!playing) this.drop(job, 'aborted');
+    }
+    if (this.active?.song.id === id) {
+      this.active.keep = false;
+      if (!playing) this.abortActive();
+    }
     await this.setPinned(id, false);
   }
 
   async remove(id: string): Promise<void> {
     for (const job of this.pending.filter(j => j.song.id === id)) this.drop(job, 'aborted');
-    if (this.active?.song.id === id) this.worker.postMessage({ abort: this.activeNumber } satisfies DownloadRequest);
+    if (this.active?.song.id === id) this.abortActive();
     const entry = this.entries.get(id);
     if (entry) {
       this.entries.delete(id);
@@ -167,15 +177,19 @@ export class SongCache {
 
   private enqueue(song: Song, keep: boolean): Promise<SaveResult> {
     const existing = this.active?.song.id === song.id ? this.active : this.pending.find(j => j.song.id === song.id);
-    if (existing) { existing.keep ||= keep; return existing.promise; }
+    if (existing) { existing.keep ||= keep; this.onChange(); return existing.promise; }
     let finish!: (r: SaveResult) => void;
     const promise = new Promise<SaveResult>(resolve => { finish = resolve; });
     const job: Job = { song, keep, finish, promise };
     // What's playing matters sooner than a long list of songs to save.
     if (keep) this.pending.push(job);
     else this.pending.splice(this.pending.findIndex(j => j.keep) >>> 0, 0, job);
-    void this.run();
+    if (this.active) this.onChange(); else void this.run();
     return promise;
+  }
+
+  private abortActive(): void {
+    this.worker.postMessage({ abort: this.activeNumber } satisfies DownloadRequest);
   }
 
   private drop(job: Job, result: SaveResult): void {
@@ -190,7 +204,11 @@ export class SongCache {
       this.onChange();
       const job: Job = this.active;
       let result: SaveResult;
-      try { result = await this.save(job); } catch { result = 'network'; }
+      try {
+        result = await this.save(job);
+        // The user may have changed their mind while the copy was being recorded.
+        if (result === 'saved') await this.setPinned(job.song.id, job.keep);
+      } catch { result = 'network'; }
       job.finish(result);
     }
     this.onChange();

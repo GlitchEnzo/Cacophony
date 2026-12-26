@@ -98,41 +98,48 @@ const artistRow = (a: Artist) => linkRow(a.name, plural(a.albums.length, 'album'
 const albumRow = (a: Album) => linkRow(a.name, `${a.artist}, ${plural(a.songs.length, 'song')}`, to('album', a.artist, a.name), cover(a.name, a.art), a.seconds);
 
 /** The song rows on screen, refreshed in place as playback and saving progress. */
-let songRows: { song: Song; row: HTMLElement; state: HTMLElement; keep: HTMLButtonElement }[] = [];
+interface SongRow { song: Song; row: HTMLLIElement; state: HTMLElement; keep: HTMLButtonElement }
+let songRows: SongRow[] = [];
 
 /** Numbered rows are for an album's own page, where its picture and name on each would only repeat. */
-function songList(songs: Song[], numbered = false): HTMLUListElement {
-  return h('ul', { className: numbered ? '' : 'songs' }, ...songs.map((song, index) => {
-    const state = h('span', { className: 'state' });
-    const keep = h('button', { className: 'keep', type: 'button' }, 'Save');
-    keep.onclick = () => {
-      if (cache?.isPinned(song.id)) void cache.release(song.id);
-      else void keepSongs([song]);
-    };
-    const open = h('button', { className: numbered ? 'open numbered' : 'open pictured', type: 'button' },
-      numbered ? h('span', { className: 'number' }, song.track ? String(song.track) : '') : cover(song.album, song.art),
-      numbered ? stack(song.title, song.artist) : stack(song.title, song.artist, song.album),
-      lengthLabel(song.seconds));
-    open.onclick = () => void player.start(songs, index);
-    const row = h('li', {}, open, h('div', { className: 'side' }, state, keep));
-    songRows.push({ song, row, state, keep });
-    return row;
-  }));
+function songRow(song: Song, numbered: boolean, play: () => void): SongRow {
+  const state = h('span', { className: 'state' });
+  const keep = h('button', { className: 'keep', type: 'button' }, 'Save');
+  keep.onclick = () => {
+    if (cache?.isPinned(song.id) || isQueued(song)) void cache?.release(song.id);
+    else void keepSongs([song]);
+  };
+  const open = h('button', { className: numbered ? 'open numbered' : 'open pictured', type: 'button', onclick: play },
+    numbered ? h('span', { className: 'number' }, song.track ? String(song.track) : '') : cover(song.album, song.art),
+    numbered ? stack(song.title, song.artist) : stack(song.title, song.artist, song.album),
+    lengthLabel(song.seconds));
+  return { song, state, keep, row: h('li', {}, open, h('div', { className: 'side' }, state, keep)) };
 }
+
+function songList(songs: Song[], numbered = false): HTMLUListElement {
+  const rows = songs.map((song, index) => songRow(song, numbered, () => void player.start(songs, index)));
+  songRows.push(...rows);
+  return h('ul', { className: numbered ? '' : 'songs' }, ...rows.map(r => r.row));
+}
+
+const isQueued = (song: Song) => cache?.queue.some(s => s.id === song.id) ?? false;
 
 function refreshRows(): void {
   const playing = player.current?.id;
+  const queued = new Set(cache?.queue.map(s => s.id));
   for (const { song, row, state, keep } of songRows) {
     const pinned = cache?.isPinned(song.id) ?? false;
     row.classList.toggle('playing', song.id === playing);
     state.textContent = song.streamOnly ? 'Stream only'
-      : cache?.isSaving(song.id) ? 'Downloading…'
-      : cache?.has(song.id) && !pinned ? 'Cached' : '';
+      : cache?.has(song.id) ? (pinned ? '' : 'Cached')
+      : cache?.isDownloading(song.id) ? 'Downloading…'
+      : cache?.isWaiting(song.id) ? 'Waiting…' : '';
     keep.hidden = !cache || !!song.streamOnly;
     keep.setAttribute('aria-pressed', String(pinned));
-    keep.setAttribute('aria-label', `Save ${song.title}`);
-    keep.textContent = pinned ? 'Saved' : 'Save';
-    keep.title = pinned ? 'Stop saving this song. It stays cached until space is needed.' : 'Store this song and never remove it to make room';
+    const cancel = queued.has(song.id);
+    keep.setAttribute('aria-label', `${cancel ? 'Cancel saving' : 'Save'} ${song.title}`);
+    keep.textContent = pinned ? 'Saved' : cancel ? 'Cancel' : 'Save';
+    keep.title = cancel ? 'Stop this download' : pinned ? 'Stop saving this song. It stays cached until space is needed.' : 'Store this song and never remove it to make room';
   }
 }
 
@@ -151,6 +158,50 @@ function albumPage(album: Album): Child[] {
 function group(title: string, rows: HTMLElement[] | HTMLUListElement): Child[] {
   const list = Array.isArray(rows) ? h('ul', {}, ...rows) : rows;
   return list.childElementCount ? [h('h2', { className: 'group' }, title), list] : [];
+}
+
+/** Lists the songs being saved above the stored ones, and keeps both current while it's open. */
+function offlinePage(): Child[] {
+  const detail = h('p', { className: 'quiet' });
+  const rows = new Map<string, SongRow>();
+  const section = (title: string) => {
+    let songs: Song[] = [];
+    const name = h('h2', { className: 'group' }, title);
+    const list = h('ul', { className: 'songs' });
+    const show = (now: Song[]) => {
+      songs = now;
+      const wanted = songs.map(song => {
+        let row = rows.get(song.id);
+        if (!row) rows.set(song.id, row = songRow(song, false, () => play(song)));
+        return row.row;
+      });
+      // Only rows that change are touched, so the rest keep their place, picture and focus.
+      const keep = new Set<Element>(wanted);
+      for (const row of [...list.children]) if (!keep.has(row)) row.remove();
+      wanted.forEach((row, i) => { if (list.children[i] !== row) list.insertBefore(row, list.children[i] ?? null); });
+    };
+    return { name, list, show, get songs() { return songs; } };
+  };
+  const queue = section('Downloading');
+  const stored = section('Stored');
+  const play = (song: Song) => {
+    const { songs } = queue.songs.includes(song) ? queue : stored;
+    void player.start(songs, songs.indexOf(song));
+  };
+  refreshPage = () => {
+    // The library's own copy of each song has its latest details.
+    queue.show((cache?.queue ?? []).map(s => library.byId.get(s.id)).filter(s => s !== undefined));
+    stored.show(library.songs.filter(s => cache?.has(s.id)));
+    queue.name.hidden = stored.name.hidden = !queue.songs.length;
+    stored.name.hidden ||= !stored.songs.length;
+    detail.textContent = [
+      stored.songs.length && `${plural(stored.songs.length, 'song')} stored on this device`,
+      queue.songs.length && `${plural(queue.songs.length, 'song')} to download`,
+    ].filter(Boolean).join(', ') || 'Nothing is stored yet. Songs are cached as you play them, or you can save them yourself.';
+    songRows = [...queue.songs, ...stored.songs].map(s => rows.get(s.id)!);
+  };
+  refreshPage();
+  return [h('div', { className: 'heading' }, h('div', {}, h('h1', {}, 'Offline'), detail)), queue.name, queue.list, stored.name, stored.list];
 }
 
 function searchPage(query: string): Child[] {
@@ -187,7 +238,7 @@ function settingsPage(): Child[] {
         ? 'Protected: the browser won’t remove stored songs when the disk gets full.'
         : 'Not protected: the browser may remove stored songs when the disk gets full. They would stream again as needed.';
     };
-    refreshSettings = () => void refresh();
+    refreshPage = () => void refresh();
     protect.onclick = async () => {
       if (!await navigator.storage.persist()) toast('The browser said no for now. Installing the app or using it more often usually helps.');
       await refresh();
@@ -243,7 +294,8 @@ function settingsPage(): Child[] {
       h('button', { type: 'button', className: 'keep', ariaLabel: `Remove ${song.title}`, onclick: () => void removeAdded(song) }, 'Remove'))))));
   return page;
 }
-let refreshSettings: () => void = () => {};
+/** Brings the open page up to date when what's stored, or downloading, changes. */
+let refreshPage: () => void = () => {};
 
 let pageBeforeSettings = lastPage() || '#/genres';
 let pageBeforeSearch = lastPageBeforeSearch() || '#/genres';
@@ -253,7 +305,7 @@ function render(): void {
   try { parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { parts = []; }
   const [page = '', first = '', second = ''] = parts;
   songRows = [];
-  refreshSettings = () => {};
+  refreshPage = () => {};
 
   const missing = () => [heading('Not found', "This isn't in your library any more.")];
   let content: Child[];
@@ -262,11 +314,7 @@ function render(): void {
     case 'artists': content = [heading('Artists', plural(library.artists.length, 'artist')), h('ul', {}, ...library.artists.map(artistRow))]; break;
     case 'albums': content = [heading('Albums', plural(library.albums.length, 'album')), h('ul', {}, ...library.albums.map(albumRow))]; break;
     case 'songs': content = [heading('Songs', plural(library.songs.length, 'song')), songList(library.songs)]; break;
-    case 'offline': {
-      const songs = library.songs.filter(s => cache?.has(s.id));
-      content = [heading('Offline', songs.length ? `${plural(songs.length, 'song')} stored on this device` : 'Nothing is stored yet. Songs are cached as you play them, or you can save them yourself.'), songList(songs)];
-      break;
-    }
+    case 'offline': content = offlinePage(); break;
     case 'genre': {
       tab = 'genres';
       const genre = library.genres.find(g => g.name === first);
@@ -587,7 +635,15 @@ async function start(): Promise<void> {
   $('volume-box').hidden = player.audio.volume !== 0.5;
   player.audio.volume = volume;
   setRepeat(await db?.setting<Repeat>('repeat', 'off').catch(() => 'off' as const) ?? 'off');
-  if (cache) cache.onChange = () => { refreshRows(); refreshSettings(); storeSongArt(); };
+  if (cache) {
+    let due = false;
+    cache.onChange = () => {
+      // Saving an album reports every song at once, which needs only one refresh.
+      if (due) return;
+      due = true;
+      queueMicrotask(() => { due = false; refreshPage(); refreshRows(); storeSongArt(); });
+    };
+  }
   connectControls();
   rememberSession();
   connectAddDialog();
