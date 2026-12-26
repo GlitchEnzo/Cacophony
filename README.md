@@ -45,7 +45,7 @@ Opening the site again on the same device brings back the last page, the queue a
 
 ## Songs from other places
 
-"Add song" accepts a direct link to an audio file. It can be saved only if that server sends CORS headers. Otherwise it is marked "Stream only".
+"Add song" in Settings accepts a direct link to an audio file. It can be saved only if that server sends CORS headers. Otherwise it is marked "Stream only".
 
 Added songs live in that one browser. Use Export and Import in Settings to move them.
 

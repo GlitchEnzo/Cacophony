@@ -202,10 +202,13 @@ function settingsPage(): Child[] {
     h('a', { href: url, download: 'cacophony-added-songs.json' }).click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  page.push(h('section', { className: 'panel' },
+  // First, so adding a song doesn't need scrolling.
+  page.splice(1, 0, h('section', { className: 'panel' },
     h('h2', {}, 'Songs you added'),
     h('p', { className: 'quiet' }, 'These are stored only in this browser. Export them to move them to another device.'),
-    h('div', { className: 'row' }, exportButton, h('button', { type: 'button', onclick: () => file.click() }, 'Import'), file),
+    h('div', { className: 'row' },
+      h('button', { type: 'button', className: 'primary', onclick: () => openAddDialog() }, 'Add song'),
+      h('button', { type: 'button', onclick: () => file.click() }, 'Import'), exportButton, file),
     h('ul', {}, ...added.map(song => h('li', {},
       h('div', { className: 'open' }, h('span', { className: 'title' }, song.title), h('span', { className: 'quiet' }, song.url)),
       h('button', { type: 'button', className: 'keep', ariaLabel: `Remove ${song.title}`, onclick: () => void removeAdded(song) }, 'Remove'))))));
@@ -381,6 +384,8 @@ async function removeAdded(song: Song): Promise<void> {
   rebuild();
 }
 
+let openAddDialog: () => void = () => {};
+
 function connectAddDialog(): void {
   const dialog = $<HTMLDialogElement>('add-dialog');
   const form = $<HTMLFormElement>('add-form');
@@ -400,7 +405,7 @@ function connectAddDialog(): void {
     status.textContent = '';
   };
   // Reset on opening, not on "close": browsers can deliver that event after the dialog has been reopened.
-  $('add').onclick = () => { form.reset(); reset(); dialog.showModal(); };
+  openAddDialog = () => { form.reset(); reset(); dialog.showModal(); };
   $('add-cancel').onclick = () => dialog.close();
   field('url').oninput = reset;
 
@@ -454,7 +459,7 @@ async function loadLibrary(): Promise<void> {
     if (!response.ok) throw new Error(response.status === 404 ? 'library.json is missing. Run scan.php on the server to create it.' : `The server answered with error ${response.status}.`);
     const data: unknown = await response.json().catch(() => { throw new Error('library.json isn’t valid. Run scan.php again.'); });
     served = parseLibrary(data, address);
-    libraryNote = 'The library is empty. Put music in the library folder and run scan.php, or add a song by its link.';
+    libraryNote = 'The library is empty. Put music in the library folder and run scan.php, or add a song by its link in Settings.';
     rebuild();
     void db?.put('settings', { id: 'library', value: data });
     await cache?.reconcile(library.byId);
