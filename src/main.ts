@@ -42,7 +42,7 @@ function toast(text: string): void {
 }
 
 const saveProblem: Record<Exclude<SaveResult, 'saved' | 'aborted'>, string> = {
-  full: "there isn't enough room. Raise the storage limit in Settings, or stop keeping other songs.",
+  full: "there isn't enough room. Raise the storage limit in Settings, or unsave other songs.",
   network: 'the download failed. Check your connection and try again.',
   'not-audio': "the link didn't return an audio file.",
 };
@@ -81,7 +81,7 @@ let songRows: { song: Song; row: HTMLElement; state: HTMLElement; keep: HTMLButt
 function songList(songs: Song[], numbered = false): HTMLUListElement {
   return h('ul', {}, ...songs.map((song, index) => {
     const state = h('span', { className: 'state' });
-    const keep = h('button', { className: 'keep', type: 'button' }, 'Keep offline');
+    const keep = h('button', { className: 'keep', type: 'button' }, 'Save');
     keep.onclick = () => {
       if (cache?.isPinned(song.id)) void cache.release(song.id);
       else void keepSongs([song]);
@@ -103,19 +103,20 @@ function refreshRows(): void {
     const pinned = cache?.isPinned(song.id) ?? false;
     row.classList.toggle('playing', song.id === playing);
     state.textContent = song.streamOnly ? 'Stream only'
-      : cache?.isSaving(song.id) ? 'Saving…'
-      : cache?.has(song.id) ? 'On this device' : '';
+      : cache?.isSaving(song.id) ? 'Downloading…'
+      : cache?.has(song.id) && !pinned ? 'Cached' : '';
     keep.hidden = !cache || !!song.streamOnly;
     keep.setAttribute('aria-pressed', String(pinned));
-    keep.setAttribute('aria-label', `Keep ${song.title} offline`);
-    keep.textContent = pinned ? 'Kept offline' : 'Keep offline';
+    keep.setAttribute('aria-label', `Save ${song.title}`);
+    keep.textContent = pinned ? 'Saved' : 'Save';
+    keep.title = pinned ? 'Stop saving this song. It stays cached until space is needed.' : 'Store this song and never remove it to make room';
   }
 }
 
 function albumPage(album: Album): Child[] {
   const savable = album.songs.filter(s => !s.streamOnly);
   const play = h('button', { type: 'button', className: 'primary', onclick: () => void player.start(album.songs, 0) }, 'Play album');
-  const keep = h('button', { type: 'button', onclick: () => void keepSongs(savable) }, 'Keep album offline');
+  const keep = h('button', { type: 'button', onclick: () => void keepSongs(savable) }, 'Save album');
   return [
     heading(album.name, `${album.artist}, ${plural(album.songs.length, 'song')}`, play, !!cache && savable.length > 0 && keep),
     songList(album.songs, true),
@@ -146,11 +147,11 @@ function settingsPage(): Child[] {
     const bar = h('progress', { max: store.cap, value: store.used });
     const quota = h('p', { className: 'quiet' });
     const cap = h('input', { type: 'number', min: '0.1', step: '0.1', value: String(store.cap / 1e9), ariaLabel: 'Storage limit in gigabytes' });
-    const protect = h('button', { type: 'button' }, 'Ask the browser to protect saved songs');
+    const protect = h('button', { type: 'button' }, 'Ask the browser to protect stored songs');
     const protection = h('p', { className: 'quiet' });
     const refresh = async () => {
-      usage.textContent = `${plural(store.count, 'song')} saved, using ${formatSize(store.used)} of ${formatSize(store.cap)}. ` +
-        `${formatSize(store.pinnedSize)} is kept offline.`;
+      usage.textContent = `${plural(store.count, 'song')} stored: ${store.pinnedCount} saved (${formatSize(store.pinnedSize)}) and ` +
+        `${store.count - store.pinnedCount} cached (${formatSize(store.used - store.pinnedSize)}). Using ${formatSize(store.used)} of ${formatSize(store.cap)}.`;
       bar.max = store.cap;
       bar.value = store.used;
       const { quota: total = 0, usage: used = 0 } = await navigator.storage.estimate();
@@ -158,8 +159,8 @@ function settingsPage(): Child[] {
       const safe = await navigator.storage.persisted();
       protect.hidden = safe;
       protection.textContent = safe
-        ? 'Protected: the browser won’t remove saved songs when the disk gets full.'
-        : 'Not protected: the browser may remove saved songs when the disk gets full. They would stream again as needed.';
+        ? 'Protected: the browser won’t remove stored songs when the disk gets full.'
+        : 'Not protected: the browser may remove stored songs when the disk gets full. They would stream again as needed.';
     };
     refreshSettings = () => void refresh();
     protect.onclick = async () => {
@@ -170,15 +171,17 @@ function settingsPage(): Child[] {
     form.onsubmit = async event => {
       event.preventDefault();
       const ok = await store.setCap(cap.valueAsNumber * 1e9);
-      toast(ok ? 'Storage limit saved.' : `Songs you keep offline already use ${formatSize(store.pinnedSize)}. Choose a higher limit or stop keeping some.`);
+      toast(ok ? 'Storage limit saved.' : `Your saved songs already use ${formatSize(store.pinnedSize)}. Choose a higher limit or unsave some.`);
     };
-    const clear = h('button', { type: 'button' }, 'Remove all saved songs');
+    const clear = h('button', { type: 'button' }, 'Remove all stored songs');
     clear.onclick = async () => {
-      if (!confirm('Remove every saved song from this device, including those you keep offline? Your library stays, and songs will stream again.')) return;
+      if (!confirm('Remove every stored song from this device, both cached and saved? Your library stays, and songs will stream again.')) return;
       player.stop();
       await store.clear();
     };
-    page.push(h('section', { className: 'panel' }, h('h2', {}, 'Storage'), usage, bar, quota, form, protection, h('div', { className: 'row' }, protect, clear)));
+    page.push(h('section', { className: 'panel' }, h('h2', {}, 'Storage'), usage, bar,
+      h('p', { className: 'quiet' }, 'Songs are cached as you play them, and the least recently played make room for new ones. Saved songs are never removed to make room.'),
+      quota, form, protection, h('div', { className: 'row' }, protect, clear)));
     void refresh();
   } else {
     page.push(h('section', { className: 'panel' }, h('h2', {}, 'Storage'),
@@ -205,7 +208,7 @@ function settingsPage(): Child[] {
   // First, so adding a song doesn't need scrolling.
   page.splice(1, 0, h('section', { className: 'panel' },
     h('h2', {}, 'Songs you added'),
-    h('p', { className: 'quiet' }, 'These are stored only in this browser. Export them to move them to another device.'),
+    h('p', { className: 'quiet' }, 'This list exists only in this browser. Export it to move it to another device.'),
     h('div', { className: 'row' },
       h('button', { type: 'button', className: 'primary', onclick: () => openAddDialog() }, 'Add song'),
       h('button', { type: 'button', onclick: () => file.click() }, 'Import'), exportButton, file),
@@ -234,7 +237,7 @@ function render(): void {
     case 'songs': content = [heading('Songs', plural(library.songs.length, 'song')), songList(library.songs)]; break;
     case 'offline': {
       const songs = library.songs.filter(s => cache?.has(s.id));
-      content = [heading('Offline', songs.length ? `${plural(songs.length, 'song')} on this device` : 'Nothing is saved yet. Songs are saved as you play them.'), songList(songs)];
+      content = [heading('Offline', songs.length ? `${plural(songs.length, 'song')} stored on this device` : 'Nothing is stored yet. Songs are cached as you play them, or you can save them yourself.'), songList(songs)];
       break;
     }
     case 'genre': {
@@ -472,8 +475,8 @@ function connectAddDialog(): void {
 
     checked = { url: parsed.url, cacheable: result.cacheable };
     status.textContent = result.cacheable
-      ? 'This song can play and be saved offline.'
-      : "This song can play, but its server doesn't allow saving, so it will always stream.";
+      ? 'This song can play and be stored for offline use.'
+      : "This song can play, but its server doesn't allow storing it, so it will always stream.";
     const guess = guessDetails(parsed.url);
     field('title').value = guess.title;
     field('artist').value = guess.artist;

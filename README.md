@@ -1,6 +1,6 @@
 # Cacophony
 
-A web music player that streams your library and keeps songs on the device, so they aren't downloaded every time.
+A web music player that streams your library and stores songs on the device, so they aren't downloaded every time.
 
 ## Try it on this computer
 
@@ -16,7 +16,7 @@ If TypeScript reports that `lib.d.ts` is missing on Windows, the project's folde
 
 ## Put it on DreamHost
 
-1. Give the site HTTPS in the DreamHost panel. Saving songs doesn't work without it.
+1. Give the site HTTPS in the DreamHost panel. Storing songs doesn't work without it.
 2. Run `npm run build` and upload everything **inside** `dist/` to the site's folder. Include `.htaccess`, which some upload tools hide.
 3. Create a folder named `library` beside `index.html` and upload your music into it. Any folder structure works.
 4. Connect over SSH and run the scan:
@@ -32,12 +32,14 @@ Songs without tags are named from `library/Genre/Artist/Album/01 - Title.mp3`.
 
 Without a password, anyone who finds the address can download the music. DreamHost can password-protect the whole site folder.
 
-## How saving works
+## How storing works
 
-- A song is saved as you play it, and the next song in the queue is saved ahead of time. A song that isn't saved yet streams while a second download saves it, so its first play can use up to twice the data.
-- Saved songs stay under a limit, 2 GB unless you change it in Settings. The least recently played go first.
-- "Keep offline" songs are never removed to make room.
-- If a file on the server changes size, the next scan makes the player fetch it again.
+Every song stored on the device is either **cached** or **saved**. Both play offline and count towards the limit.
+
+- A song is cached as you play it, and the next song in the queue is cached ahead of time. A song that isn't stored yet streams while a second download caches it, so its first play can use up to twice the data.
+- "Save" stores a song and never removes it to make room. Clicking "Saved" turns it back into a cached song.
+- Stored songs stay under a limit, 2 GB unless you change it in Settings. The least recently played cached songs go first.
+- If a file on the server changes size, the next scan makes the player drop its copy. Saved songs are downloaded again right away, cached ones the next time they play.
 
 ## Picking up where you left off
 
@@ -45,7 +47,7 @@ Opening the site again on the same device brings back the last page, the queue a
 
 ## Songs from other places
 
-"Add song" in Settings accepts a direct link to an audio file. It can be saved only if that server sends CORS headers. Otherwise it is marked "Stream only".
+"Add song" in Settings accepts a direct link to an audio file. It can be stored only if that server sends CORS headers. Otherwise it is marked "Stream only".
 
 Added songs live in that one browser. Use Export and Import in Settings to move them.
 
@@ -54,7 +56,7 @@ Added songs live in that one browser. Use Export and Import in Settings to move 
 | File | Purpose |
 |---|---|
 | `src/library.ts` | Reading, grouping and searching songs |
-| `src/cache.ts`, `src/download.worker.ts` | Saving songs and staying under the limit |
+| `src/cache.ts`, `src/download.worker.ts` | Storing songs and staying under the limit |
 | `src/player.ts` | Queue, playback and media keys |
 | `src/session.ts` | Remembering the page, queue and place in the song |
 | `src/probe.ts` | Checking links before adding them |

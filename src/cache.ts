@@ -1,4 +1,7 @@
-/** Keeps songs on the device, within a size cap, dropping the least recently played first. */
+/**
+ * Stores songs on the device, within a size cap, dropping the least recently played first.
+ * The interface calls pinned songs "Saved" and the rest "Cached".
+ */
 import type { CacheEntry, Db } from './db';
 import type { DownloadFailure, DownloadRequest, DownloadResult } from './download';
 import type { Song } from './library';
@@ -66,6 +69,7 @@ export class SongCache {
   get used(): number { return this.total(() => true); }
   get pinnedSize(): number { return this.total(e => e.pinned); }
   get count(): number { return this.entries.size; }
+  get pinnedCount(): number { return [...this.entries.values()].filter(e => e.pinned).length; }
 
   /** The saved copy, or null if there isn't one. Marks it as just played. */
   async read(id: string): Promise<Blob | null> {
@@ -167,7 +171,7 @@ export class SongCache {
     let finish!: (r: SaveResult) => void;
     const promise = new Promise<SaveResult>(resolve => { finish = resolve; });
     const job: Job = { song, keep, finish, promise };
-    // What's playing matters sooner than a long "keep offline" list.
+    // What's playing matters sooner than a long list of songs to save.
     if (keep) this.pending.push(job);
     else this.pending.splice(this.pending.findIndex(j => j.keep) >>> 0, 0, job);
     void this.run();

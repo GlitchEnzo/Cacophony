@@ -8,7 +8,7 @@ export interface CacheEntry {
   size: number;
   type: string;
   lastPlayed: number;
-  /** "Keep offline": never removed to make room. */
+  /** "Saved" by the user: never removed to make room. */
   pinned: boolean;
 }
 

@@ -60,7 +60,7 @@ export class Player {
     return this.load(index);
   }
 
-  /** Shows a queue from the last visit, paused. Nothing is saved to the device until it plays. */
+  /** Shows a queue from the last visit, paused. Nothing is stored on the device until it plays. */
   restore(songs: Song[], index: number, seconds: number): Promise<void> {
     this.queue = [...songs];
     return this.load(index, seconds, false);
@@ -145,7 +145,7 @@ export class Player {
     if (!saved && !navigator.onLine) {
       this.audio.removeAttribute('src');
       this.audio.load();
-      if (play) this.onProblem(`You're offline and “${song.title}” isn't saved on this device.`);
+      if (play) this.onProblem(`You're offline and “${song.title}” isn't stored on this device.`);
       this.onChange();
       return;
     }
