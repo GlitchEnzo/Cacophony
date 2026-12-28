@@ -425,11 +425,34 @@ function test_web(): void
         foreach (['../../etc/passwd', '', "s\0", ['x']] as $wrong) {
             check('this id is refused: ' . json_encode($wrong), $ask(['do' => 'open', 'id' => $wrong])[0], 400);
         }
-        check('an album id must look like one', $ask(['do' => 'cover', 'id' => $id, 'release' => '../../x'])[0], 400);
+        check('an album id must look like one', $ask(['do' => 'cover', 'id' => $id, 'art' => '../../x'])[0], 400);
         check('an unknown request is refused', $ask(['do' => 'delete', 'id' => $id])[0], 400);
         check('lookups wait for a contact', str_contains($ask(['do' => 'search', 'title' => 'x'])[1], 'contact'));
         [$status, $image, $type] = visit($port, "/?picture=$id");
         check('a picture is sent', [$status, $type, getimagesizefromstring($image)[2] ?? null], [200, 'image/jpeg', IMAGETYPE_JPEG]);
+
+        // Pictures from the person using it
+        $upload = fn(string $image, array $headers = [], int $to = 0) => $ask(['do' => 'upload', 'image' => base64_encode($image)], $headers, $to);
+        $photo = file_get_contents(REPO . '/sample/library/Lanterns/cover.jpg');
+        check('an upload without Apache’s check is refused', $upload($photo, [], 1)[0], 403);
+        check('an upload without the token is refused', $upload($photo, ['X-Token' => ''])[0], 403);
+        foreach (['', 'hello', '<?php echo 1;', '<svg xmlns="http://www.w3.org/2000/svg"/>', substr($photo, 0, 20), "GIF89a<?php echo 1;"] as $wrong) {
+            check('this is refused as a picture: ' . substr(json_encode($wrong, JSON_INVALID_UTF8_SUBSTITUTE), 0, 40), $upload($wrong)[0], 400);
+        }
+        check('an image must be text', $ask(['do' => 'upload', 'image' => ['x']])[0], 400);
+        check('refused pictures leave nothing behind', glob("$site/cacophony-editor/data/art/*"), []);
+        [$status, $body] = $upload($photo . '<?php echo "hidden";');
+        $art = json_decode($body, true)['art'] ?? '';
+        check('a picture is accepted', [$status, preg_match(UPLOAD, $art)], [200, 1]);
+        check('a picture that was never sent is refused', $ask(['do' => 'cover', 'id' => $id, 'art' => 'upload-' . str_repeat('0', 40)])[0], 400);
+        check('it can’t be used as an album', $ask(['do' => 'release', 'release' => $art])[0], 400);
+        $queue = $ids['01 Queue.mp3'];
+        $cover = "$site/player/library/Turnstiles/cover.jpg";
+        check('it becomes cover.jpg', $ask(['do' => 'cover', 'id' => $queue, 'art' => $art])[0] === 200 && getimagesize($cover)[2] === IMAGETYPE_JPEG);
+        check('anything hidden in it is gone', str_contains((string) @file_get_contents($cover), 'hidden'), false);
+        check('it goes inside a song', $ask(['do' => 'embed', 'id' => $queue, 'art' => $art])[0], 200);
+        check('and the song has it', getimagesizefromstring((string) Picture::inside("$site/player/library/Turnstiles/01 Queue.mp3"))[2] ?? null, IMAGETYPE_JPEG);
+        check('a FLAC album can have a cover.jpg too', $ask(['do' => 'cover', 'id' => $ids['02 Low Tide.flac'], 'art' => $art])[0], 200);
 
         $rescan = function (string ...$options) use ($site): array {
             $run = proc_open([PHP_BINARY, "$site/cacophony-editor/rescan.php", ...$options], [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);

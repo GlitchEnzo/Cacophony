@@ -101,7 +101,7 @@ function showList() {
 
 async function open(group) {
   const list = [...group.songs].sort((a, b) => (a.disc ?? 1) - (b.disc ?? 1) || (a.track ?? 999) - (b.track ?? 999) || compare(a.file, b.file));
-  const current = page = { name: group.name, detail: group.detail, songs: [], release: null, artRelease: null, genres: [], results: null, query: null, shared: {} };
+  const current = page = { name: group.name, detail: group.detail, songs: [], art: null, genres: [], results: null, query: null, shared: {} };
   history.pushState({ editing: true }, '');
   view.replaceChildren(make('p', { className: 'quiet' }, 'Reading the songs…'));
   try {
@@ -208,11 +208,15 @@ function showPage() {
     make('div', { id: 'progress', className: 'quiet', role: 'status' }),
     make('section', { className: 'overview' },
       make('div', { className: 'art' }, picture,
+        make('button', { className: 'small', disabled: busy, onclick: chooseFile }, 'Choose a picture…'),
+        navigator.clipboard?.read ? make('button', { className: 'small', disabled: busy, onclick: pasteButton }, 'Paste a picture') : null,
+        make('p', { className: 'quiet hint' }, 'Or press Ctrl+V, or drop one on this page.'),
         coverSong ? make('button', { className: 'small', disabled: busy, onclick: () => run('Putting back the earlier art…', undoCovers) }, 'Undo cover.jpg') : null),
       make('div', { className: 'shared' },
         ...Object.entries(SHARED).map(([name, label]) => sharedField(name, label)), genreHints(),
         make('p', { className: 'quiet' }, count1 === page.songs.length ? 'These apply to every song below.' : `These apply to the ${count(count1, 'ticked song')}.`))),
-    lookupPanel(),
+    page.art ? artChoice() : '',
+    lookupPanel(), // both are blank when there's nothing to show, because null would appear as a word
     make('div', { className: 'scroll' }, make('table', {},
       make('thead', {}, make('tr', {}, make('th', {}, allTick()), ...Object.values(OWN).map(label => make('th', {}, label)), make('th', {}, 'File'))),
       make('tbody', {}, ...page.songs.map(songRow)))),
@@ -240,7 +244,7 @@ function genreHints() {
 
 function lookupPanel() {
   const ticked = chosen();
-  if (!ticked.length) return null;
+  if (!ticked.length) return '';
   const one = ticked.length === 1;
   const kind = page.query?.kind ?? (one ? 'song' : 'album');
   const source = ticked[0];
@@ -277,12 +281,11 @@ function lookupPanel() {
       make('div', { className: 'about' }, make('strong', {}, result.album), make('span', {}, result.song ? `${result.artist} – ${result.song}` : result.artist), make('span', { className: 'quiet' }, facts)),
       make('div', { className: 'row' },
         make('button', { className: 'small', disabled: busy, onclick: () => run('Getting the details… When MusicBrainz is busy, this can take half a minute.', () => fillIn(result.release)) }, 'Fill in details'),
-        make('button', { className: 'small', disabled: busy, onclick: () => { page.artRelease = result.release; showPage(); } }, 'Use this art')));
+        make('button', { className: 'small', disabled: busy, onclick: () => showArt({ id: result.release }) }, 'Use this art')));
   }));
 
   return make('section', { className: 'lookup' }, make('h2', {}, kind === 'song' ? 'Look up this song' : 'Look up this album'),
     make('div', { className: 'row' }, title, artist, make('button', { disabled: busy, onclick: search }, 'Look up'), swap),
-    page.artRelease ? artChoice() : null,
     results, page.results && !page.results.length ? make('p', { className: 'quiet' }, 'Nothing was found. Try fewer or different words.') : null);
 }
 
@@ -307,21 +310,100 @@ async function fillIn(id) {
     : `Filled in ${count(matches.size, 'song')}. Check the changes, then save.${missed ? ` ${count(missed, 'song')} didn’t match a track.` : ''}`);
 }
 
+/** Offers a picture, which is saved only when asked. */
+function showArt(art) {
+  page.art = art;
+  showPage();
+  document.querySelector('.choice').scrollIntoView({ block: 'center' });
+}
+
+/** The songs that a picture is for. An album without MP3s can still have a cover.jpg. */
+function artSongs() {
+  return page.songs.some(song => song.fields) ? chosen() : page.songs;
+}
+
 function artChoice() {
-  const ticked = chosen();
+  const ticked = artSongs();
+  if (!ticked.length) {
+    return make('section', { className: 'choice' }, make('p', {}, 'Tick at least one song to use this picture.'));
+  }
   const mixed = ticked.some(song => song.mixed);
   const inside = make('input', { type: 'checkbox', checked: mixed, disabled: mixed });
-  const release = page.artRelease;
-  const picture = make('img', { alt: 'Chosen art', src: `https://coverartarchive.org/release/${encodeURIComponent(release)}/front-250` });
-  return make('div', { className: 'choice' }, picture, make('div', {},
+  const art = page.art;
+  const picture = art.canvas ?? make('img', { alt: 'Chosen art', src: `https://coverartarchive.org/release/${encodeURIComponent(art.id)}/front-250` });
+  const able = ticked.some(song => song.fields);
+  return make('section', { className: 'choice' }, picture, make('div', {},
+    make('h2', {}, 'Use this picture?'),
     make('p', {}, mixed
       ? 'A folder here holds several albums, so the picture will go inside each ticked MP3.'
       : 'The picture will be saved as cover.jpg beside the songs, for the whole folder.'),
-    mixed ? null : make('label', {}, inside, ' Also put it inside each ticked MP3. The files get bigger, so devices download them again.'),
+    mixed || !able ? null : make('label', {}, inside, ' Also put it inside each ticked MP3. The files get bigger, so devices download them again.'),
     make('div', { className: 'row' },
-      make('button', { className: 'primary', disabled: busy, onclick: () => { const embed = inside.checked; void run('Saving the art…', () => saveArt(release, !mixed, embed)); } }, 'Save this art'),
-      make('button', { onclick: () => { page.artRelease = null; showPage(); } }, 'Cancel'))));
+      make('button', { className: 'primary', disabled: busy, onclick: () => { const embed = inside.checked; void run('Saving the art…', () => saveArt(art, !mixed, embed)); } }, 'Save this art'),
+      make('button', { disabled: busy, onclick: () => { page.art = null; showPage(); } }, 'Cancel'))));
 }
+
+// ---------------------------------------------------------------- your own pictures
+
+/** The same limit as the server's, so that nothing larger is sent. */
+const ART_SIZE = 1200;
+
+/** Opens a picture from the clipboard or a file, and shrinks it so that a photo needn't be sent whole. */
+async function useFile(file) {
+  if (!page || busy) return;
+  const current = page;
+  let bitmap;
+  try { bitmap = await createImageBitmap(file); } catch {
+    toast('That isn’t a picture this browser can open. Try a JPG or PNG.');
+    return;
+  }
+  const scale = Math.min(1, ART_SIZE / Math.max(bitmap.width, bitmap.height));
+  const canvas = make('canvas', { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)), role: 'img', 'aria-label': 'Chosen art' });
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fff'; // behind transparent pictures
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  if (page === current && !busy) showArt({ canvas });
+}
+
+function chooseFile() {
+  const input = make('input', { type: 'file', accept: 'image/*', onchange: () => { if (input.files[0]) void useFile(input.files[0]); } });
+  input.click();
+}
+
+/** For phones, and anyone who would rather not use the keyboard. The browser may ask permission. */
+async function pasteButton() {
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find(name => name.startsWith('image/'));
+      if (type) return await useFile(await item.getType(type));
+    }
+    toast('There is no picture on the clipboard. Copy the image itself, not its link.');
+  } catch { toast('The browser didn’t allow that. Try Ctrl+V, or choose a file.'); }
+}
+
+const pictureIn = data => [...data?.files ?? []].find(file => file.type.startsWith('image/'));
+
+document.addEventListener('paste', event => {
+  const file = pictureIn(event.clipboardData);
+  if (!page || !file) return;
+  // Some programs copy text along with a picture of it. In a text box, the text is what's wanted.
+  if (event.target.matches?.('input') && event.clipboardData.getData('text/plain')) return;
+  event.preventDefault();
+  void useFile(file);
+});
+// Without these, dropping a file would leave the editor and open it.
+document.addEventListener('dragover', event => { if (!event.target.matches?.('input')) event.preventDefault(); });
+document.addEventListener('drop', event => {
+  const file = pictureIn(event.dataTransfer);
+  if (!file && event.target.matches?.('input')) return; // dragged text
+  event.preventDefault();
+  if (!page) return;
+  if (file) void useFile(file);
+  else toast('That isn’t a picture file. From another website, copy the image and paste it here.');
+});
 
 // ---------------------------------------------------------------- saving
 
@@ -380,11 +462,12 @@ async function undoSong(song) {
 /** One song from each folder, because a cover belongs to the folder. */
 const oneFromEach = list => [...new Map(list.map(song => [song.folder, song])).values()];
 
-async function saveArt(release, beside, inside) {
-  const ticked = chosen();
+async function saveArt(art, beside, inside) {
+  const ticked = artSongs();
+  const id = art.id ?? (await ask('upload', { image: art.canvas.toDataURL('image/jpeg', 0.92).split(',')[1] })).art;
   if (beside) {
     for (const song of oneFromEach(ticked)) {
-      const answer = await ask('cover', { id: song.id, release });
+      const answer = await ask('cover', { id: song.id, art: id });
       for (const other of page.songs) if (other.folder === song.folder) other.undoCover = answer.undoCover;
     }
   }
@@ -392,10 +475,10 @@ async function saveArt(release, beside, inside) {
     let done = 0;
     for (const song of ticked) {
       progress(`Adding art to ${++done} of ${ticked.length}…`);
-      accept(song, await ask('embed', { id: song.id, release }));
+      accept(song, await ask('embed', { id: song.id, art: id }));
     }
   }
-  page.artRelease = null;
+  page.art = null;
   toast('Saved the art. The player updates within a few minutes.');
 }
 

@@ -7,6 +7,9 @@
  */
 declare(strict_types=1);
 
+/** Room for a picture, which the page shrinks before sending. */
+const LARGEST_REQUEST = 6 * 1024 * 1024;
+
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 
@@ -74,7 +77,7 @@ function start(array $config, string $user): void
         answer(['error' => 'That request didn’t come from this page. Reload it and try again.'], 403);
         return;
     }
-    $request = json_decode((string) file_get_contents('php://input', false, null, 0, 200_000), true);
+    $request = json_decode((string) file_get_contents('php://input', false, null, 0, LARGEST_REQUEST), true);
     if (!is_array($request)) {
         throw new Problem('The request couldn’t be read.');
     }
@@ -105,16 +108,20 @@ function act(string $do, array $request, Library $library, Lookup $lookup): arra
             if ($library->is_mixed($id())) {
                 throw new Problem('This folder holds several albums, so the player would ignore a cover.jpg. Put the picture inside the MP3s instead.');
             }
-            $library->save_cover($id(), $lookup->cover(release_id($request)));
+            $library->save_cover($id(), $lookup->cover(art_id($request)));
             break;
         case 'undo-cover':
             $library->undo_cover($id());
             break;
         case 'embed':
             $library->path($id(), true);
-            $picture = resize($lookup->cover(release_id($request)), 800);
+            $picture = resize($lookup->cover(art_id($request)), 800);
             $library->embed($id(), $picture ?? throw new Problem('Couldn’t shrink that picture.'));
             break;
+        case 'upload':
+            $image = $request['image'] ?? null;
+            $image = is_string($image) ? base64_decode($image, true) : false;
+            return ['art' => $lookup->keep($image ?: throw new Problem('The picture didn’t arrive. It may be too large.'))];
         case 'search':
             $artist = text($request, 'artist');
             return ['albums' => ($request['kind'] ?? '') === 'song'
@@ -189,6 +196,13 @@ function release_id(array $request): string
 {
     $id = text($request, 'release');
     return preg_match(MBID, $id) ? $id : throw new Problem('That isn’t an album from the search.');
+}
+
+/** Which picture to save: an album's from the search, or one that was just uploaded. */
+function art_id(array $request): string
+{
+    $id = text($request, 'art');
+    return preg_match(MBID, $id) || preg_match(UPLOAD, $id) ? $id : throw new Problem('That isn’t a picture that was offered.');
 }
 
 /** Proves that a request came from the editor's own page. */

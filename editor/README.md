@@ -60,6 +60,7 @@ Don't upload `editor/tests`.
 - "Look up" searches MusicBrainz. "Fill in details" matches your songs to that album's tracks by title, number and length. With one song ticked, it can search for that song instead of its album.
 - Genres are only suggested, never filled in.
 - "Use this art" saves `cover.jpg` in the album's folder. It can also go inside the MP3s, which is the only choice if the folder holds several albums.
+- To use your own picture, open an album and press Ctrl+V, drop a file on the page, or press "Choose a picture…". You see it first, and nothing is saved until you press "Save this art". Copy the image itself, not a link to it.
 - "Undo last save" puts a song's old tags back exactly. The five latest versions and the original are kept in `cacophony-editor/data/undo`.
 - Only MP3s can be edited. Other formats are listed, but not changed.
 - An MP3 with a damaged or very unusual tag is left alone, with a message saying why.
@@ -71,9 +72,10 @@ Small edits keep a file's size. If a file does change size, devices that stored 
 - Apache asks for the password before any PHP runs, and only over HTTPS. The program also refuses to start unless Apache confirms who you are, so a missing `.htaccess` locks it.
 - The website's folder holds one short PHP file. Everything else is out of reach of a browser.
 - The browser sends a song's id, never a file name. The program looks the id up in its own list, and it must be inside a music folder. Links are refused.
-- It can change MP3 tags and album covers. It can't upload, rename, run commands or delete, except for removing a `cover.jpg` that it added when you undo it.
+- It can change MP3 tags and album covers. It can't rename, run commands or delete, except for removing a `cover.jpg` that it added when you undo it.
 - Every change needs a secret that only the editor's own page has, so other websites can't use your login.
-- It downloads only from MusicBrainz and the Cover Art Archive, and draws each picture again before saving it.
+- It downloads only from MusicBrainz and the Cover Art Archive, and nowhere else.
+- Pictures are the only thing you can upload. The program draws each one again as a new JPEG, and the original is never stored, so nothing hidden in it reaches the server's folders.
 - A changed song is written to one side, and its sound is compared with the original before it takes its place.
 
 The password protects editing. It doesn't make the music private.

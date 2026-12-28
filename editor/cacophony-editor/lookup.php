@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 const MBID = '/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/D';
+/** The name given to a picture that came from the person using the editor. */
+const UPLOAD = '/^upload-[0-9a-f]{40}$/D';
 const LARGEST_DOWNLOAD = 20 * 1024 * 1024;
 /** How many seconds to keep trying while MusicBrainz is busy. */
 const PATIENCE = 30;
@@ -150,10 +152,22 @@ final class Lookup
         fclose($file);
     }
 
-    /** The front cover as a new JPEG. It's kept for a while, because each song of an album asks for it. */
-    public function cover(string $release): string
+    /**
+     * Takes in a picture from the person using the editor, and returns the name to ask for it by.
+     * What was sent is never stored. Only a picture drawn again from it is.
+     */
+    public function keep(string $image): string
     {
-        $file = "$this->data/art/$release.jpg";
+        $jpeg = resize($image, COVER_SIZE) ?? throw new Problem('That isn’t a picture that can be used. Try a JPG or PNG.');
+        $name = 'upload-' . sha1($jpeg);
+        write_whole("$this->data/art/$name.jpg", $jpeg);
+        return $name;
+    }
+
+    /** The picture as a new JPEG. It's kept for a while, because each song of an album asks for it. */
+    public function cover(string $name): string
+    {
+        $file = "$this->data/art/$name.jpg";
         foreach (glob("$this->data/art/*.jpg") ?: [] as $old) {
             if (filemtime($old) < time() - 86400) {
                 unlink($old);
@@ -162,7 +176,10 @@ final class Lookup
         if (is_file($file)) {
             return (string) file_get_contents($file);
         }
-        [$status, $image] = $this->download("https://coverartarchive.org/release/$release/front-1200");
+        if (preg_match(UPLOAD, $name)) {
+            throw new Problem('That picture is no longer here. Choose it again.');
+        }
+        [$status, $image] = $this->download("https://coverartarchive.org/release/$name/front-1200");
         if ($status === 404) {
             throw new Problem('The Cover Art Archive has no front cover for that album. Try another copy of it.');
         }
