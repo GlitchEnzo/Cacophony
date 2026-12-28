@@ -64,7 +64,7 @@ function start(array $config, string $user): void
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         if (isset($_GET['picture'])) {
             flock($lock, LOCK_SH);
-            show_picture($library, text($_GET, 'picture'));
+            show_picture($library, text($_GET, 'picture'), isset($_GET['small']) ? 132 : 300);
         } else {
             show_page($token);
         }
@@ -226,19 +226,45 @@ function answer(array $data, int $status = 200): void
     echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 }
 
-/** The picture the player would use for this song, drawn again so that only a real image is ever sent. */
-function show_picture(Library $library, string $id): void
+/** The picture the player would use for this song's album, drawn again so that only a real image is ever sent. */
+function show_picture(Library $library, string $id, int $size): void
 {
-    $path = $library->path($id);
-    $cover = $library->folder_cover($id);
-    $image = $cover !== null && filesize($cover) <= LARGEST_TAG ? file_get_contents($cover) : Picture::inside($path);
-    $jpeg = $image ? resize($image, 300) : null;
-    if ($jpeg === null) {
-        http_response_code(404);
+    $files = $library->picture_files($id);
+    // The browser keeps its copy, but asks each time whether anything it came from has changed.
+    $state = [$size];
+    foreach ([...$files['images'], ...$files['songs']] as $path) {
+        $state[] = [$path, filemtime($path), filesize($path)];
+    }
+    $mark = '"' . sha1(json_encode($state, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR)) . '"';
+    header('Cache-Control: private, no-cache');
+    header("ETag: $mark");
+    if (($_SERVER['HTTP_IF_NONE_MATCH'] ?? '') === $mark) {
+        http_response_code(304);
         return;
+    }
+    foreach ($files['images'] as $path) {
+        if (filesize($path) <= LARGEST_TAG && send_picture((string) file_get_contents($path), $size)) {
+            return;
+        }
+    }
+    foreach ($files['songs'] as $path) {
+        if (send_picture((string) Picture::inside($path), $size)) {
+            return;
+        }
+    }
+    header_remove('ETag');
+    http_response_code(404);
+}
+
+function send_picture(string $image, int $size): bool
+{
+    $jpeg = $image === '' ? null : resize($image, $size);
+    if ($jpeg === null) {
+        return false;
     }
     header('Content-Type: image/jpeg');
     echo $jpeg;
+    return true;
 }
 
 function show_page(string $token): void

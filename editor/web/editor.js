@@ -70,20 +70,72 @@ function groups() {
   return [...found.values()].sort((a, b) => compare(a.detail, b.detail) || compare(a.name, b.name));
 }
 
+/** Counts changes to art, so that a picture already on show is asked for again. */
+let artVersion = 0;
+const pictureUrl = song => `index.php?picture=${encodeURIComponent(song.id)}&v=${artVersion}`;
+
+/** Up to two initials, for albums without a picture. The player does the same. */
+const initials = name => name.split(/\s+/).map(word => /[\p{L}\p{N}]/u.exec(word)?.[0] ?? '').filter(Boolean)
+  .slice(0, 2).join('').toUpperCase() || '♪';
+
+/** Loads pictures as they come near the screen, a few at a time so that a small server can keep up. */
+const waiting = new Set();
+let loading = 0;
+function loadPictures() {
+  for (const box of waiting) {
+    if (loading >= 4) return;
+    waiting.delete(box);
+    loading++;
+    const image = make('img', { alt: '' });
+    const done = () => { loading--; loadPictures(); };
+    image.addEventListener('load', done);
+    image.addEventListener('error', () => { image.remove(); done(); });
+    image.src = box.dataset.src;
+    box.append(image);
+  }
+}
+const nearby = new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (isIntersecting) { waiting.add(target); nearby.unobserve(target); }
+  }
+  loadPictures();
+}, { rootMargin: '300px' });
+
+/** Pictures of a list that's no longer on show shouldn't hold up anything else. */
+function forgetPictures() {
+  nearby.disconnect();
+  waiting.clear();
+}
+
+function thumbnail(group) {
+  const box = make('span', { className: 'cover', 'aria-hidden': 'true' }, initials(grouping === 'folders' ? group.name.split('/').pop() : group.name));
+  box.dataset.src = `${pictureUrl(group.songs[0])}&small=1`;
+  nearby.observe(box);
+  return box;
+}
+
 function showList() {
   page = null;
   document.title = 'Cacophony tag editor';
+  forgetPictures();
+  const all = groups();
+  const rows = new Map(); // kept while searching, so that pictures don't load again
   const list = make('ul');
   const note = make('p', { className: 'quiet' });
   const fill = () => {
     const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
-    const shown = groups().filter(group => {
+    const shown = all.filter(group => {
       const text = [group.name, group.detail, ...group.songs.map(s => `${s.title} ${s.artist ?? ''} ${s.file}`)].join(' ').toLowerCase();
       return words.every(word => text.includes(word));
     });
-    list.replaceChildren(...shown.map(group => make('li', {}, make('button', { className: 'open', onclick: () => open(group) },
-      make('span', { className: 'name' }, group.name),
-      make('span', { className: 'quiet' }, [group.detail, count(group.songs.length, 'song')].filter(Boolean).join(' · '))))));
+    list.replaceChildren(...shown.map(group => {
+      if (!rows.has(group)) {
+        rows.set(group, make('li', {}, make('button', { className: 'open', onclick: () => open(group) }, thumbnail(group),
+          make('span', { className: 'stack' }, make('span', { className: 'name' }, group.name),
+            make('span', { className: 'quiet' }, [group.detail, count(group.songs.length, 'song')].filter(Boolean).join(' · '))))));
+      }
+      return rows.get(group);
+    }));
     note.textContent = shown.length ? '' : songs.length ? 'Nothing matches.' : 'There are no songs in the music folders.';
   };
   const choose = (value, label) => make('button', {
@@ -100,6 +152,7 @@ function showList() {
 // ---------------------------------------------------------------- one album or folder
 
 async function open(group) {
+  forgetPictures();
   const list = [...group.songs].sort((a, b) => (a.disc ?? 1) - (b.disc ?? 1) || (a.track ?? 999) - (b.track ?? 999) || compare(a.file, b.file));
   const current = page = { name: group.name, detail: group.detail, songs: [], art: null, genres: [], results: null, query: null, shared: {} };
   history.pushState({ editing: true }, '');
@@ -197,7 +250,7 @@ function showPage() {
   });
   const first = page.songs[0];
   const genres = [...new Set(songs.map(song => song.genre).filter(Boolean))].sort(compare);
-  const picture = make('img', { alt: 'Current album art', src: `index.php?picture=${encodeURIComponent(first.id)}&v=${Date.now()}` });
+  const picture = make('img', { alt: 'Current album art', src: pictureUrl(first) });
   picture.addEventListener('error', () => picture.replaceWith(make('div', { className: 'no-art quiet' }, 'No art')));
   const coverSong = page.songs.find(song => song.undoCover);
 
@@ -426,6 +479,7 @@ function progress(text) {
 
 /** Takes in the server's answer after a change. */
 function accept(song, answer) {
+  artVersion++;
   const { song: listed, ...details } = answer;
   delete song.problem;
   Object.assign(song, listed, details);
@@ -468,6 +522,7 @@ async function saveArt(art, beside, inside) {
   if (beside) {
     for (const song of oneFromEach(ticked)) {
       const answer = await ask('cover', { id: song.id, art: id });
+      artVersion++;
       for (const other of page.songs) if (other.folder === song.folder) other.undoCover = answer.undoCover;
     }
   }
@@ -485,6 +540,7 @@ async function saveArt(art, beside, inside) {
 async function undoCovers() {
   for (const song of oneFromEach(page.songs.filter(s => s.undoCover))) {
     const answer = await ask('undo-cover', { id: song.id });
+    artVersion++;
     for (const other of page.songs) if (other.folder === song.folder) other.undoCover = answer.undoCover;
   }
   toast('Put back the earlier art.');

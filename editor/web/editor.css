@@ -39,10 +39,16 @@ header h1, header .title { flex: 1 1 200px; min-width: 0; }
 
 ul { list-style: none; padding: 0; }
 main > ul li { border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-height: auto 61px; }
-.open { display: grid; width: 100%; min-height: 60px; padding: 8px 10px; border: 0; border-radius: 0; background: none; text-align: left; align-content: center; }
+.open { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; width: 100%; min-height: 60px; padding: 8px 10px; border: 0; border-radius: 0; background: none; text-align: left; }
 .open:hover { background: var(--raised); }
 .open:focus-visible { outline-offset: -2px; }
-.open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stack { display: grid; min-width: 0; }
+.stack > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cover {
+  position: relative; display: grid; place-items: center; overflow: hidden; width: 44px; aspect-ratio: 1;
+  border-radius: 4px; background: var(--line); color: var(--quiet); font-size: .95rem; font-weight: 600;
+}
+.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .open .quiet { font-size: .88rem; }
 
 .overview { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 20px; }

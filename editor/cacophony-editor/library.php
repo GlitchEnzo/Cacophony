@@ -229,6 +229,67 @@ final class Library
         return $this->is_mixed($id) ? null : folder_image(dirname($this->path($id)));
     }
 
+    /**
+     * Where to look for the picture of this song's album, in the order the scan does: images beside
+     * the songs, then inside each song.
+     *
+     * @return array{images: string[], songs: string[]}
+     */
+    public function picture_files(string $id): array
+    {
+        $this->path($id);
+        $index = $this->index();
+        $album = self::album_of($id, $index[$id]);
+        $folders = [];
+        $found = ['images' => [], 'songs' => []];
+        foreach ($index as $other => $entry) {
+            if (self::album_of((string) $other, $entry) !== $album) {
+                continue;
+            }
+            try {
+                $path = $this->path((string) $other);
+            } catch (Problem) {
+                continue; // moved since the list was made
+            }
+            $found['songs'][] = $path;
+            $folder = dirname($path);
+            if (isset($folders[$folder])) {
+                continue;
+            }
+            $folders[$folder] = true;
+            if ($this->is_mixed((string) $other)) {
+                continue;
+            }
+            $image = folder_image($folder);
+            // Album/CD 1 and Album/CD 2 often share the image in Album.
+            if ($image === null && str_contains($entry['path'], '/') && preg_match('/^(cd|dis[ck])[\s_-]*\d+$/i', basename($folder))
+                && !$this->has_songs($entry['root'], dirname($entry['path'], 2))) {
+                $image = folder_image(dirname($folder));
+            }
+            if ($image !== null) {
+                $found['images'][] = $image;
+            }
+        }
+        return $found;
+    }
+
+    /** Songs without an album have nothing in common, so each stands alone. */
+    private static function album_of(string $id, array $entry): string
+    {
+        $song = $entry['song'];
+        return isset($song['album']) ? ($song['albumArtist'] ?? $song['artist'] ?? '') . "\0" . $song['album'] : $id;
+    }
+
+    private function has_songs(string $root, string $folder): bool
+    {
+        foreach ($this->index() as $entry) {
+            if ($entry['root'] === $root && dirname($entry['path']) === $folder) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Saves the album's picture beside this song. */
     public function save_cover(string $id, string $jpeg): void
     {

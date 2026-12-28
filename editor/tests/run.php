@@ -431,6 +431,42 @@ function test_web(): void
         [$status, $image, $type] = visit($port, "/?picture=$id");
         check('a picture is sent', [$status, $type, getimagesizefromstring($image)[2] ?? null], [200, 'image/jpeg', IMAGETYPE_JPEG]);
 
+        $see = function (string $id, string $more = '', array $headers = []) use ($port): array {
+            $mark = '';
+            $curl = curl_init("http://127.0.0.1:$port/?picture=$id$more");
+            curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => $headers,
+                CURLOPT_HEADERFUNCTION => function ($curl, string $line) use (&$mark): int {
+                    if (stripos($line, 'etag:') === 0) {
+                        $mark = trim(substr($line, 5));
+                    }
+                    return strlen($line);
+                }]);
+            $image = (string) curl_exec($curl);
+            return [curl_getinfo($curl, CURLINFO_RESPONSE_CODE), $image, $mark];
+        };
+        [, $small, $mark] = $see($id, '&small=1');
+        check('a thumbnail is small', max(array_slice(getimagesizefromstring($small), 0, 2)) <= 132);
+        check('an unchanged picture isn’t sent again', array_slice($see($id, '&small=1', ["If-None-Match: $mark"]), 0, 2), [304, '']);
+        check('pictures are locked too', visit($port + 1, "/?picture=$id")[0], 403);
+        check('a song without a picture shows its album’s', $see($ids['03 Untitled.ogg'])[0], 200);
+        check('an album without one has none', $see($ids['01 Queue.mp3'])[0], 404);
+        // Discs share the picture in the folder above.
+        mkdir("$site/player/library/Set/CD 1", 0777, true);
+        copy("$site/player/library/Turnstiles/02 Brass Tax.mp3", "$site/player/library/Set/CD 1/disc.mp3");
+        $disc = Id3::read($path = "$site/player/library/Set/CD 1/disc.mp3");
+        $length = $disc->length;
+        $disc->change(['album' => 'Set']);
+        replace_tags($path, $length, 0, $disc->bytes(), $disc->old);
+        copy("$site/player/library/Lanterns/cover.jpg", "$site/player/library/Set/cover.jpg");
+        $discId = array_column(json_decode($ask(['do' => 'list'])[1], true)['songs'], 'id', 'file')['disc.mp3'];
+        [$status, , $mark] = $see($discId);
+        check('a disc uses the picture above it', $status, 200);
+        copy("$site/player/library/Björk/01 Fjörður.mp3", "$site/player/library/Set/loose.mp3");
+        $ask(['do' => 'list']);
+        check('unless that folder has songs of its own', $see($discId)[0], 404);
+        remove("$site/player/library/Set");
+        $ask(['do' => 'list']);
+
         // Pictures from the person using it
         $upload = fn(string $image, array $headers = [], int $to = 0) => $ask(['do' => 'upload', 'image' => base64_encode($image)], $headers, $to);
         $photo = file_get_contents(REPO . '/sample/library/Lanterns/cover.jpg');
