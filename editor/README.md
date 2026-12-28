@@ -56,6 +56,7 @@ Don't upload `editor/tests`.
 ## Use it
 
 - Open an album or folder and type. Each change shows what was there before. Click that to put it back. Nothing is saved until you press "Save changes".
+- The round button beside a song plays it, so you can check what it is. Drag the bar under the file name to skip ahead.
 - The fields at the top apply to every ticked song. Untick songs to leave them out.
 - "Look up" searches MusicBrainz. "Fill in details" matches your songs to that album's tracks by title, number and length. With one song ticked, it can search for that song instead of its album.
 - Genres are only suggested, never filled in.

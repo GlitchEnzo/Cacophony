@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 /** Room for a picture, which the page shrinks before sending. */
 const LARGEST_REQUEST = 6 * 1024 * 1024;
+/** Songs are sent this much at a time, so that listening doesn't keep a PHP process busy throughout. */
+const PIECE = 1024 * 1024;
 
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
@@ -19,7 +21,7 @@ header('Referrer-Policy: no-referrer');
 header('Cross-Origin-Resource-Policy: same-origin');
 header('Cache-Control: no-store');
 header('Strict-Transport-Security: max-age=31536000');
-header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self'; "
     . "img-src 'self' https://coverartarchive.org https://archive.org https://*.archive.org; "
     . "base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
 
@@ -65,6 +67,8 @@ function start(array $config, string $user): void
         if (isset($_GET['picture'])) {
             flock($lock, LOCK_SH);
             show_picture($library, text($_GET, 'picture'), isset($_GET['small']) ? 132 : 300);
+        } elseif (isset($_GET['listen'])) {
+            send_song($library->path(text($_GET, 'listen')));
         } else {
             show_page($token);
         }
@@ -265,6 +269,58 @@ function send_picture(string $image, int $size): bool
     header('Content-Type: image/jpeg');
     echo $jpeg;
     return true;
+}
+
+/** Sends a song to listen to, or the part of it that the browser asks for. */
+function send_song(string $path): void
+{
+    $file = fopen($path, 'rb');
+    if ($file === false) {
+        throw new Problem('The song could not be opened.');
+    }
+    $about = fstat($file);
+    $size = $about['size'];
+    $mark = '"' . $about['mtime'] . '-' . $size . '"';
+    [$from, $until] = [0, $size - 1];
+    $range = $_SERVER['HTTP_RANGE'] ?? '';
+    // A song that was edited since the last piece has to be sent from the start.
+    $isSame = ($_SERVER['HTTP_IF_RANGE'] ?? $mark) === $mark;
+    if ($isSame && preg_match('/^bytes=(\d{0,15})-(\d{0,15})$/D', $range, $m) && $m[1] . $m[2] !== '') {
+        if ($m[1] === '') {
+            $from = max(0, $size - (int) $m[2]); // the last so many bytes
+        } else {
+            $from = (int) $m[1];
+            $until = $m[2] === '' ? $until : min($until, (int) $m[2]);
+        }
+        if ($from > $until) {
+            http_response_code(416);
+            header("Content-Range: bytes */$size");
+            return;
+        }
+        // Browsers ask for the rest when they need it.
+        $until = min($until, $from + PIECE - 1);
+        http_response_code(206);
+        header("Content-Range: bytes $from-$until/$size");
+    }
+    header('Content-Type: ' . match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {
+        'm4a' => 'audio/mp4',
+        'flac' => 'audio/flac',
+        'ogg', 'opus' => 'audio/ogg',
+        'wav' => 'audio/wav',
+        default => 'audio/mpeg',
+    });
+    header('Accept-Ranges: bytes');
+    header('Cache-Control: private, no-cache');
+    header("ETag: $mark");
+    header('Content-Length: ' . ($until - $from + 1));
+    while (ob_get_level()) {
+        ob_end_clean(); // so that a whole song isn't gathered in memory
+    }
+    fseek($file, $from);
+    for ($left = $until - $from + 1; $left > 0 && !feof($file) && !connection_aborted(); $left -= strlen($data)) {
+        echo $data = (string) fread($file, min(65536, $left));
+        flush();
+    }
 }
 
 function show_page(string $token): void

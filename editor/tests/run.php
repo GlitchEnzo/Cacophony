@@ -17,6 +17,7 @@ foreach (['public/tags', 'editor/cacophony-editor/id3', 'editor/cacophony-editor
     require REPO . "/$name.php";
 }
 define('WORK', str_replace('\\', '/', realpath(sys_get_temp_dir())) . '/tag-editor-test-' . bin2hex(random_bytes(6)));
+const PIECE_SIZE = 1024 * 1024; // as in app.php
 $failures = 0;
 $checks = 0;
 $parts = array_slice($argv, 1) ?: ['tags', 'library', 'web'];
@@ -450,6 +451,24 @@ function test_web(): void
         check('pictures are locked too', visit($port + 1, "/?picture=$id")[0], 403);
         check('a song without a picture shows its album’s', $see($ids['03 Untitled.ogg'])[0], 200);
         check('an album without one has none', $see($ids['01 Queue.mp3'])[0], 404);
+        // Listening
+        $song = file_get_contents("$site/player/library/Turnstiles/01 Queue.mp3");
+        $hear = fn(array $headers = [], string $more = '', int $to = 0) => visit($port + $to, '/?listen=' . ($more ?: $ids['01 Queue.mp3']), null, $headers);
+        check('a whole song is sent', $hear() === [200, $song, 'audio/mpeg']);
+        check('part of a song is sent', array_slice($hear(['Range' => 'bytes=100-199']), 0, 2) === [206, substr($song, 100, 100)]);
+        check('the rest of a song is sent', array_slice($hear(['Range' => 'bytes=1000-']), 0, 2) === [206, substr($song, 1000)]);
+        check('the end of a song is sent', array_slice($hear(['Range' => 'bytes=-50']), 0, 2) === [206, substr($song, -50)]);
+        check('nothing is past the end', $hear(['Range' => 'bytes=99999999-'])[0], 416);
+        check('an edited song starts again', $hear(['Range' => 'bytes=100-199', 'If-Range' => '"old"'])[0], 200);
+        check('a FLAC can be heard', $hear([], $ids['02 Low Tide.flac'])[2], 'audio/flac');
+        check('only songs in the list can be heard', $hear([], '../../cacophony-editor/config.php')[0], 400);
+        check('songs are locked too', $hear([], '', 1)[0], 403);
+        file_put_contents("$site/player/library/Turnstiles/long.wav", str_repeat('x', PIECE_SIZE * 2 + 5));
+        $long = array_column(json_decode($ask(['do' => 'list'])[1], true)['songs'], 'id', 'file')['long.wav'];
+        check('a long song comes in pieces', strlen($hear(['Range' => 'bytes=0-'], $long)[1]), PIECE_SIZE);
+        check('down to the last piece', strlen($hear(['Range' => 'bytes=' . PIECE_SIZE * 2 . '-'], $long)[1]), 5);
+        unlink("$site/player/library/Turnstiles/long.wav");
+
         // Discs share the picture in the folder above.
         mkdir("$site/player/library/Set/CD 1", 0777, true);
         copy("$site/player/library/Turnstiles/02 Brass Tax.mp3", "$site/player/library/Set/CD 1/disc.mp3");

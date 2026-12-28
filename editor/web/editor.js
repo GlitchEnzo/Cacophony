@@ -115,6 +115,7 @@ function thumbnail(group) {
 }
 
 function showList() {
+  stopListening();
   page = null;
   document.title = 'Cacophony tag editor';
   forgetPictures();
@@ -152,6 +153,7 @@ function showList() {
 // ---------------------------------------------------------------- one album or folder
 
 async function open(group) {
+  stopListening();
   forgetPictures();
   const list = [...group.songs].sort((a, b) => (a.disc ?? 1) - (b.disc ?? 1) || (a.track ?? 999) - (b.track ?? 999) || compare(a.file, b.file));
   const current = page = { name: group.name, detail: group.detail, songs: [], art: null, genres: [], results: null, query: null, shared: {} };
@@ -223,7 +225,90 @@ function sharedField(name, label) {
   return make('div', { className: 'labelled' }, make('span', {}, label), field(label, name, getValue, before, onChange));
 }
 
+// ---------------------------------------------------------------- listening
+
+const audio = new Audio();
+/** The song in the player, whether or not it's paused, or null. */
+let listening = null;
+/** Changes when the song does on the server, so that the browser doesn't join an old copy to a new one. */
+let audioVersion = 0;
+/** The controls on the page, by song id. */
+let controls = new Map();
+
+function playPause(song) {
+  if (listening?.id === song.id) {
+    if (audio.paused) void play(); else audio.pause();
+    return;
+  }
+  listening = song;
+  load(0);
+  void play();
+}
+
+function load(from) {
+  audio.src = `index.php?listen=${encodeURIComponent(listening.id)}&v=${audioVersion}`;
+  if (from) audio.currentTime = from;
+}
+
+async function play() {
+  // Choosing another song before this one starts also counts as a failure, but not one to report.
+  try { await audio.play(); } catch (error) {
+    if (error.name === 'AbortError') return;
+    toast('The song couldn’t be played.');
+    stopListening();
+  }
+}
+
+function stopListening() {
+  if (!listening) return;
+  listening = null;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  showListening();
+}
+
+/** After an edit, carries on from the same place in the new file. */
+function keepListening(id) {
+  audioVersion++;
+  if (listening?.id !== id) return;
+  const wasPlaying = !audio.paused;
+  load(audio.currentTime);
+  if (wasPlaying) void play();
+}
+
+const clock = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+function showListening() {
+  for (const [id, { button, name, line, seek, time }] of controls) {
+    const isThis = listening?.id === id;
+    const isPlaying = isThis && !audio.paused;
+    button.classList.toggle('on', isPlaying);
+    button.setAttribute('aria-label', `${isPlaying ? 'Pause' : 'Play'} ${name}`);
+    line.hidden = !isThis;
+    if (!isThis) continue;
+    const length = Number.isFinite(audio.duration) ? audio.duration : 0;
+    seek.max = String(length || 1);
+    if (!seek.matches(':active')) seek.value = String(audio.currentTime);
+    seek.setAttribute('aria-valuetext', clock(audio.currentTime));
+    time.textContent = `${clock(audio.currentTime)} / ${length ? clock(length) : '–:––'}`;
+  }
+}
+for (const event of ['play', 'pause', 'ended', 'timeupdate', 'durationchange', 'seeked']) audio.addEventListener(event, showListening);
+
+function listenButton(song) {
+  const button = make('button', { className: 'play', type: 'button', onclick: () => playPause(song) });
+  const seek = make('input', { type: 'range', min: '0', step: 'any', 'aria-label': `Place in ${song.file}`, oninput: () => { audio.currentTime = Number(seek.value); } });
+  const time = make('span', { className: 'quiet' });
+  const line = make('div', { className: 'listening', hidden: true }, seek, time);
+  controls.set(song.id, { button, name: song.file, line, seek, time });
+  return { button, line };
+}
+
+// ---------------------------------------------------------------- the songs
+
 function songRow(song) {
+  const { button, line } = listenButton(song);
   const tick = make('input', { type: 'checkbox', checked: song.on, disabled: !song.fields, 'aria-label': `Include ${song.file}`, onchange: () => { song.on = tick.checked; showPage(); } });
   const cells = Object.entries(OWN).map(([name, label]) => make('td', {}, song.fields
     ? field(`${label} of ${song.file}`, name, () => value(song, name), () => name in song.edits ? song.fields[name] : null,
@@ -232,12 +317,13 @@ function songRow(song) {
   const undo = song.undo
     ? make('button', { className: 'small', disabled: busy, onclick: () => run('Putting back the earlier tags…', () => undoSong(song)) }, 'Undo last save') : null;
   return make('tr', {},
-    make('td', {}, tick), ...cells,
-    make('td', { className: 'file' }, make('span', { className: 'quiet' }, song.file), song.problem ? make('span', { className: 'problem' }, song.problem) : null, undo));
+    make('td', {}, tick), make('td', {}, button), ...cells,
+    make('td', { className: 'file' }, make('span', { className: 'quiet' }, song.file), line, song.problem ? make('span', { className: 'problem' }, song.problem) : null, undo));
 }
 
 function showPage() {
   updates = [];
+  controls = new Map();
   const count1 = chosen().length;
   const saveButton = make('button', { className: 'primary', onclick: saveAll });
   const discard = make('button', { onclick: () => { for (const song of page.songs) song.edits = {}; showPage(); } }, 'Discard changes');
@@ -271,10 +357,11 @@ function showPage() {
     page.art ? artChoice() : '',
     lookupPanel(), // both are blank when there's nothing to show, because null would appear as a word
     make('div', { className: 'scroll' }, make('table', {},
-      make('thead', {}, make('tr', {}, make('th', {}, allTick()), ...Object.values(OWN).map(label => make('th', {}, label)), make('th', {}, 'File'))),
+      make('thead', {}, make('tr', {}, make('th', {}, allTick()), make('th', {}, 'Play'), ...Object.values(OWN).map(label => make('th', {}, label)), make('th', {}, 'File'))),
       make('tbody', {}, ...page.songs.map(songRow)))),
     make('datalist', { id: 'genres' }, ...genres.map(genre => make('option', { value: genre }))));
   refresh();
+  showListening();
 }
 
 function allTick() {
@@ -480,6 +567,7 @@ function progress(text) {
 /** Takes in the server's answer after a change. */
 function accept(song, answer) {
   artVersion++;
+  keepListening(song.id);
   const { song: listed, ...details } = answer;
   delete song.problem;
   Object.assign(song, listed, details);
