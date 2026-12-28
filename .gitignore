@@ -1,2 +1,5 @@
 node_modules/
 dist/
+editor/cacophony-editor/config.php
+editor/cacophony-editor/passwords
+editor/cacophony-editor/data/

@@ -1,0 +1,17 @@
+# Nobody reaches the editor without the password, and only over HTTPS.
+# Change USER to your DreamHost user name. Until then every visit is refused.
+AuthType Basic
+AuthName "Cacophony tag editor"
+AuthUserFile /home/USER/cacophony-editor/passwords
+# The exception lets the HTTPS certificate renew itself. Only its short-lived check files are there.
+SetEnvIf Request_URI "^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$" certificate_check
+<RequireAny>
+  Require env certificate_check
+  <RequireAll>
+    Require expr "%{HTTPS} == 'on'"
+    Require valid-user
+  </RequireAll>
+</RequireAny>
+
+DirectoryIndex index.php
+Options -Indexes

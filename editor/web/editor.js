@@ -1,0 +1,430 @@
+import { likeness, matchTracks } from './match.js';
+
+const token = document.querySelector('meta[name=token]').content;
+const view = document.getElementById('view');
+/** Fields that songs of an album usually share, and those that differ. */
+const SHARED = { album: 'Album', albumArtist: 'Album artist', genre: 'Genre', year: 'Year' };
+const OWN = { disc: 'Disc', track: 'Track', title: 'Title', artist: 'Artist' };
+
+let songs = [];
+let grouping = 'albums';
+let filter = '';
+/** The album or folder being edited, or null while the list is showing. */
+let page = null;
+let busy = false;
+
+// ---------------------------------------------------------------- helpers
+
+/** Makes an element. Text is always added as text, so a tag can never become part of the page. */
+function make(name, attributes = {}, ...children) {
+  const element = document.createElement(name);
+  for (const [key, value] of Object.entries(attributes)) {
+    if (key.startsWith('on')) element.addEventListener(key.slice(2), value);
+    else if (key in element && key !== 'list') element[key] = value;
+    else element.setAttribute(key, value);
+  }
+  element.append(...children.filter(child => child !== null && child !== undefined));
+  return element;
+}
+
+async function ask(action, details = {}) {
+  let response;
+  try {
+    response = await fetch('index.php', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Token': token }, body: JSON.stringify({ do: action, ...details }),
+    });
+  } catch { throw new Error('Couldn’t reach the server. Check your connection.'); }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw new Error(data?.error ?? `The server answered with error ${response.status}.`);
+  return data;
+}
+
+let toastTimer;
+function toast(text) {
+  document.getElementById('toast').textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { document.getElementById('toast').textContent = ''; }, 7000);
+}
+
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
+
+// ---------------------------------------------------------------- list
+
+function groups() {
+  const found = new Map();
+  for (const song of songs) {
+    const by = song.albumArtist ?? song.artist ?? '';
+    const isFolder = grouping === 'folders';
+    const key = isFolder ? song.folder : `${by}\n${song.album ?? ''}`;
+    if (!found.has(key)) {
+      const folder = song.folder.split('/').slice(1).join('/');
+      found.set(key, {
+        key, songs: [],
+        name: isFolder ? (folder === '.' ? 'Top folder' : folder) : song.album || 'No album',
+        detail: isFolder ? '' : by || 'Unknown artist',
+      });
+    }
+    found.get(key).songs.push(song);
+  }
+  return [...found.values()].sort((a, b) => compare(a.detail, b.detail) || compare(a.name, b.name));
+}
+
+function showList() {
+  page = null;
+  document.title = 'Cacophony tag editor';
+  const list = make('ul');
+  const note = make('p', { className: 'quiet' });
+  const fill = () => {
+    const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = groups().filter(group => {
+      const text = [group.name, group.detail, ...group.songs.map(s => `${s.title} ${s.artist ?? ''} ${s.file}`)].join(' ').toLowerCase();
+      return words.every(word => text.includes(word));
+    });
+    list.replaceChildren(...shown.map(group => make('li', {}, make('button', { className: 'open', onclick: () => open(group) },
+      make('span', { className: 'name' }, group.name),
+      make('span', { className: 'quiet' }, [group.detail, count(group.songs.length, 'song')].filter(Boolean).join(' · '))))));
+    note.textContent = shown.length ? '' : songs.length ? 'Nothing matches.' : 'There are no songs in the music folders.';
+  };
+  const choose = (value, label) => make('button', {
+    'aria-pressed': String(grouping === value), onclick: () => { grouping = value; showList(); },
+  }, label);
+  view.replaceChildren(
+    make('header', {}, make('h1', {}, 'Tag editor'),
+      make('div', { className: 'row' }, choose('albums', 'Albums'), choose('folders', 'Folders'),
+        make('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search', value: filter, oninput: e => { filter = e.target.value; fill(); } }))),
+    list, note);
+  fill();
+}
+
+// ---------------------------------------------------------------- one album or folder
+
+async function open(group) {
+  const list = [...group.songs].sort((a, b) => (a.disc ?? 1) - (b.disc ?? 1) || (a.track ?? 999) - (b.track ?? 999) || compare(a.file, b.file));
+  const current = page = { name: group.name, detail: group.detail, songs: [], release: null, artRelease: null, genres: [], results: null, query: null, shared: {} };
+  history.pushState({ editing: true }, '');
+  view.replaceChildren(make('p', { className: 'quiet' }, 'Reading the songs…'));
+  try {
+    for (const song of list) {
+      const details = await ask('open', { id: song.id });
+      if (page !== current) return; // went back meanwhile
+      current.songs.push({ ...song, ...details, edits: {}, on: !details.problem });
+    }
+  } catch (error) {
+    if (page === current) { showList(); toast(error.message); }
+    return;
+  }
+  document.title = `${group.name} – tag editor`;
+  scrollTo(0, 0);
+  showPage();
+}
+
+const value = (song, field) => song.edits[field] ?? song.fields[field];
+const chosen = () => page.songs.filter(song => song.on && song.fields);
+const changed = () => page.songs.filter(song => Object.keys(song.edits).length);
+
+function setEdit(song, field, text) {
+  if (text === song.fields[field]) delete song.edits[field];
+  else song.edits[field] = text;
+}
+
+function field(label, name, getValue, before, onChange, disabled = false) {
+  const was = make('button', { className: 'was', title: 'Put this back' });
+  const input = make('input', { 'aria-label': label, disabled, autocomplete: 'off', spellcheck: false });
+  if (name === 'genre') input.setAttribute('list', 'genres');
+  const update = () => {
+    const now = getValue();
+    if (document.activeElement !== input) input.value = now ?? '';
+    input.placeholder = now === null ? 'Several values' : '';
+    const old = before();
+    was.hidden = old === null;
+    input.classList.toggle('changed', old !== null);
+    was.textContent = `was: ${old || 'blank'}`;
+  };
+  input.addEventListener('input', () => { onChange(input.value.trim()); refresh(); });
+  input.addEventListener('blur', update);
+  was.addEventListener('click', () => { onChange(null); refresh(); });
+  updates.push(update);
+  update();
+  return make('div', { className: `field ${name}` }, input, was);
+}
+
+/** Bring the page up to date without rebuilding it, which would lose the cursor's place. */
+let updates = [];
+function refresh() { for (const update of updates) update(); }
+
+function sharedField(name, label) {
+  const all = () => new Set(chosen().map(song => value(song, name)));
+  const getValue = () => all().size > 1 ? null : [...all()][0] ?? '';
+  const before = () => {
+    const edited = chosen().filter(song => name in song.edits);
+    if (!edited.length) return null;
+    return [...new Set(edited.map(song => song.fields[name] || 'blank'))].join(', ');
+  };
+  const onChange = text => {
+    for (const song of chosen()) {
+      if (text === null) delete song.edits[name];
+      else setEdit(song, name, text);
+    }
+  };
+  return make('div', { className: 'labelled' }, make('span', {}, label), field(label, name, getValue, before, onChange));
+}
+
+function songRow(song) {
+  const tick = make('input', { type: 'checkbox', checked: song.on, disabled: !song.fields, 'aria-label': `Include ${song.file}`, onchange: () => { song.on = tick.checked; showPage(); } });
+  const cells = Object.entries(OWN).map(([name, label]) => make('td', {}, song.fields
+    ? field(`${label} of ${song.file}`, name, () => value(song, name), () => name in song.edits ? song.fields[name] : null,
+      text => { if (text === null) delete song.edits[name]; else setEdit(song, name, text); })
+    : make('span', { className: 'quiet' }, String(song[name] ?? ''))));
+  const undo = song.undo
+    ? make('button', { className: 'small', disabled: busy, onclick: () => run('Putting back the earlier tags…', () => undoSong(song)) }, 'Undo last save') : null;
+  return make('tr', {},
+    make('td', {}, tick), ...cells,
+    make('td', { className: 'file' }, make('span', { className: 'quiet' }, song.file), song.problem ? make('span', { className: 'problem' }, song.problem) : null, undo));
+}
+
+function showPage() {
+  updates = [];
+  const count1 = chosen().length;
+  const saveButton = make('button', { className: 'primary', onclick: saveAll });
+  const discard = make('button', { onclick: () => { for (const song of page.songs) song.edits = {}; showPage(); } }, 'Discard changes');
+  updates.push(() => {
+    const n = changed().length;
+    saveButton.textContent = n ? `Save changes to ${count(n, 'song')}` : 'No changes to save';
+    saveButton.disabled = busy || !n;
+    discard.hidden = !n;
+    discard.disabled = busy;
+  });
+  const first = page.songs[0];
+  const genres = [...new Set(songs.map(song => song.genre).filter(Boolean))].sort(compare);
+  const picture = make('img', { alt: 'Current album art', src: `index.php?picture=${encodeURIComponent(first.id)}&v=${Date.now()}` });
+  picture.addEventListener('error', () => picture.replaceWith(make('div', { className: 'no-art quiet' }, 'No art')));
+  const coverSong = page.songs.find(song => song.undoCover);
+
+  view.replaceChildren(
+    make('header', {}, make('button', { onclick: () => history.back() }, '← Back'),
+      make('div', { className: 'title' }, make('h1', {}, page.name), make('span', { className: 'quiet' }, page.detail)),
+      make('div', { className: 'row' }, discard, saveButton)),
+    make('div', { id: 'progress', className: 'quiet', role: 'status' }),
+    make('section', { className: 'overview' },
+      make('div', { className: 'art' }, picture,
+        coverSong ? make('button', { className: 'small', disabled: busy, onclick: () => run('Putting back the earlier art…', undoCovers) }, 'Undo cover.jpg') : null),
+      make('div', { className: 'shared' },
+        ...Object.entries(SHARED).map(([name, label]) => sharedField(name, label)), genreHints(),
+        make('p', { className: 'quiet' }, count1 === page.songs.length ? 'These apply to every song below.' : `These apply to the ${count(count1, 'ticked song')}.`))),
+    lookupPanel(),
+    make('div', { className: 'scroll' }, make('table', {},
+      make('thead', {}, make('tr', {}, make('th', {}, allTick()), ...Object.values(OWN).map(label => make('th', {}, label)), make('th', {}, 'File'))),
+      make('tbody', {}, ...page.songs.map(songRow)))),
+    make('datalist', { id: 'genres' }, ...genres.map(genre => make('option', { value: genre }))));
+  refresh();
+}
+
+function allTick() {
+  const able = page.songs.filter(song => song.fields);
+  const tick = make('input', { type: 'checkbox', 'aria-label': 'Include all songs', checked: able.length > 0 && able.every(song => song.on), disabled: !able.length });
+  tick.addEventListener('change', () => { for (const song of able) song.on = tick.checked; showPage(); });
+  return tick;
+}
+
+/** MusicBrainz's genres are only offered, because Cacophony is arranged by the genres already in use. */
+function genreHints() {
+  if (!page.genres.length) return null;
+  const known = new Map(songs.filter(song => song.genre).map(song => [song.genre.toLowerCase(), song.genre]));
+  const names = page.genres.map(genre => known.get(genre.toLowerCase()) ?? genre.replace(/(^|[\s-])\p{L}/gu, letter => letter.toUpperCase()));
+  return make('div', { className: 'row hints' }, make('span', { className: 'quiet' }, 'Suggested genres:'),
+    ...names.map(name => make('button', { className: 'small', onclick: () => { for (const song of chosen()) setEdit(song, 'genre', name); refresh(); } }, name)));
+}
+
+// ---------------------------------------------------------------- looking things up
+
+function lookupPanel() {
+  const ticked = chosen();
+  if (!ticked.length) return null;
+  const one = ticked.length === 1;
+  const kind = page.query?.kind ?? (one ? 'song' : 'album');
+  const source = ticked[0];
+  const guess = {
+    kind,
+    title: kind === 'song' ? value(source, 'title') || source.title : value(source, 'album') || source.album || '',
+    artist: kind === 'song' ? value(source, 'artist') || source.artist || '' : value(source, 'albumArtist') || value(source, 'artist') || source.albumArtist || source.artist || '',
+  };
+  const query = page.query ?? guess;
+  const title = make('input', { value: query.title, 'aria-label': kind === 'song' ? 'Song to find' : 'Album to find', placeholder: kind === 'song' ? 'Song' : 'Album' });
+  const artist = make('input', { value: query.artist, 'aria-label': 'Artist to find', placeholder: 'Artist' });
+  const search = () => run('Searching MusicBrainz… When it’s busy, this can take half a minute.', async () => {
+    page.query = { kind, title: title.value.trim(), artist: artist.value.trim() };
+    page.results = (await ask('search', page.query)).albums;
+    // A song is often on many compilations too, so put the album it's already on first.
+    const album = value(source, 'album') || source.album || '';
+    if (kind === 'song') page.results.sort((a, b) => likeness(b.album, album) - likeness(a.album, album));
+  });
+  const enter = event => { if (event.key === 'Enter' && !busy) search(); };
+  title.addEventListener('keydown', enter);
+  artist.addEventListener('keydown', enter);
+  const other = kind === 'song' ? 'album' : 'song';
+  const swap = one || kind === 'song' ? make('button', { disabled: busy, onclick: () => {
+    page.query = { kind: other, title: other === 'song' ? value(source, 'title') || source.title : value(source, 'album') || source.album || '', artist: artist.value };
+    page.results = null;
+    showPage();
+  } }, `Look up the ${other} instead`) : null;
+
+  const results = page.results && make('ul', { className: 'results' }, ...page.results.map(result => {
+    const cover = make('img', { alt: '', loading: 'lazy', src: `https://coverartarchive.org/release/${encodeURIComponent(result.release)}/front-250` });
+    cover.addEventListener('error', () => cover.replaceWith(make('span', { className: 'no-art quiet' }, 'No art')));
+    const facts = [result.date, result.country, result.format, result.tracks && count(result.tracks, 'track'), result.note].filter(Boolean).join(' · ');
+    return make('li', {}, cover,
+      make('div', { className: 'about' }, make('strong', {}, result.album), make('span', {}, result.song ? `${result.artist} – ${result.song}` : result.artist), make('span', { className: 'quiet' }, facts)),
+      make('div', { className: 'row' },
+        make('button', { className: 'small', disabled: busy, onclick: () => run('Getting the details… When MusicBrainz is busy, this can take half a minute.', () => fillIn(result.release)) }, 'Fill in details'),
+        make('button', { className: 'small', disabled: busy, onclick: () => { page.artRelease = result.release; showPage(); } }, 'Use this art')));
+  }));
+
+  return make('section', { className: 'lookup' }, make('h2', {}, kind === 'song' ? 'Look up this song' : 'Look up this album'),
+    make('div', { className: 'row' }, title, artist, make('button', { disabled: busy, onclick: search }, 'Look up'), swap),
+    page.artRelease ? artChoice() : null,
+    results, page.results && !page.results.length ? make('p', { className: 'quiet' }, 'Nothing was found. Try fewer or different words.') : null);
+}
+
+async function fillIn(id) {
+  const release = await ask('release', { release: id });
+  const ticked = chosen();
+  const matches = matchTracks(ticked.map(song => ({
+    id: song.id, seconds: song.seconds, title: value(song, 'title') || song.title, track: value(song, 'track') || song.track, disc: value(song, 'disc') || song.disc,
+  })), release.tracks);
+  page.genres = release.genres;
+  for (const song of ticked) {
+    const track = matches.get(song.id);
+    if (!track) continue;
+    const found = { album: release.album, year: release.year, title: track.title, artist: track.artist, track: song.fields.track.includes('/') ? `${track.track}/${track.of}` : String(track.track) };
+    // Left blank when it says nothing new, as many libraries do.
+    if (song.fields.albumArtist || release.albumArtist !== track.artist) found.albumArtist = release.albumArtist;
+    if (song.fields.disc || release.discs > 1) found.disc = song.fields.disc.includes('/') ? `${track.disc}/${release.discs}` : String(track.disc);
+    for (const [name, text] of Object.entries(found)) if (text && parseInt(text, 10) !== 0) setEdit(song, name, text);
+  }
+  const missed = ticked.length - matches.size;
+  toast(!matches.size ? 'None of the songs match that album, so nothing was filled in.'
+    : `Filled in ${count(matches.size, 'song')}. Check the changes, then save.${missed ? ` ${count(missed, 'song')} didn’t match a track.` : ''}`);
+}
+
+function artChoice() {
+  const ticked = chosen();
+  const mixed = ticked.some(song => song.mixed);
+  const inside = make('input', { type: 'checkbox', checked: mixed, disabled: mixed });
+  const release = page.artRelease;
+  const picture = make('img', { alt: 'Chosen art', src: `https://coverartarchive.org/release/${encodeURIComponent(release)}/front-250` });
+  return make('div', { className: 'choice' }, picture, make('div', {},
+    make('p', {}, mixed
+      ? 'A folder here holds several albums, so the picture will go inside each ticked MP3.'
+      : 'The picture will be saved as cover.jpg beside the songs, for the whole folder.'),
+    mixed ? null : make('label', {}, inside, ' Also put it inside each ticked MP3. The files get bigger, so devices download them again.'),
+    make('div', { className: 'row' },
+      make('button', { className: 'primary', disabled: busy, onclick: () => { const embed = inside.checked; void run('Saving the art…', () => saveArt(release, !mixed, embed)); } }, 'Save this art'),
+      make('button', { onclick: () => { page.artRelease = null; showPage(); } }, 'Cancel'))));
+}
+
+// ---------------------------------------------------------------- saving
+
+/** Runs one job at a time, and shows what went wrong if it fails. */
+async function run(label, job) {
+  if (busy) return;
+  const current = page;
+  busy = true;
+  showPage();
+  progress(label);
+  try { await job(); } catch (error) { toast(error.message); }
+  busy = false;
+  if (page === current && page) showPage();
+}
+
+function progress(text) {
+  const line = document.getElementById('progress');
+  if (line) line.textContent = text;
+}
+
+/** Takes in the server's answer after a change. */
+function accept(song, answer) {
+  const { song: listed, ...details } = answer;
+  delete song.problem;
+  Object.assign(song, listed, details);
+  songs = songs.map(other => other.id === song.id ? listed : other);
+}
+
+async function saveAll() {
+  await run('Saving…', async () => {
+    const list = changed();
+    const failures = [];
+    let done = 0;
+    for (const song of list) {
+      progress(`Saving ${done + failures.length + 1} of ${list.length}…`);
+      try {
+        accept(song, await ask('save', { id: song.id, changes: song.edits }));
+        song.edits = {};
+        done++;
+      } catch (error) { failures.push(`${song.file}: ${error.message}`); }
+    }
+    // Whether a folder holds several albums depends on all its songs.
+    const mixed = new Map();
+    for (const song of songs) mixed.set(song.folder, (mixed.get(song.folder) ?? new Set()).add(song.album ?? ''));
+    for (const song of page.songs) song.mixed = mixed.get(song.folder).size > 1;
+    toast(failures.length ? `Saved ${done} of ${list.length}. ${failures[0]}` : `Saved ${count(done, 'song')}. The player updates within a few minutes.`);
+  });
+}
+
+async function undoSong(song) {
+  accept(song, await ask('undo', { id: song.id }));
+  song.edits = {};
+  toast('Put back the tags from before the last save.');
+}
+
+/** One song from each folder, because a cover belongs to the folder. */
+const oneFromEach = list => [...new Map(list.map(song => [song.folder, song])).values()];
+
+async function saveArt(release, beside, inside) {
+  const ticked = chosen();
+  if (beside) {
+    for (const song of oneFromEach(ticked)) {
+      const answer = await ask('cover', { id: song.id, release });
+      for (const other of page.songs) if (other.folder === song.folder) other.undoCover = answer.undoCover;
+    }
+  }
+  if (inside) {
+    let done = 0;
+    for (const song of ticked) {
+      progress(`Adding art to ${++done} of ${ticked.length}…`);
+      accept(song, await ask('embed', { id: song.id, release }));
+    }
+  }
+  page.artRelease = null;
+  toast('Saved the art. The player updates within a few minutes.');
+}
+
+async function undoCovers() {
+  for (const song of oneFromEach(page.songs.filter(s => s.undoCover))) {
+    const answer = await ask('undo-cover', { id: song.id });
+    for (const other of page.songs) if (other.folder === song.folder) other.undoCover = answer.undoCover;
+  }
+  toast('Put back the earlier art.');
+}
+
+// ---------------------------------------------------------------- start
+
+window.addEventListener('beforeunload', event => { if (busy || (page?.songs.length && changed().length)) event.preventDefault(); });
+window.addEventListener('popstate', () => {
+  if (!page) return;
+  if (busy) { history.pushState({ editing: true }, ''); toast('Wait for this to finish first.'); return; }
+  if (changed().length && !confirm('Leave without saving your changes?')) { history.pushState({ editing: true }, ''); return; }
+  showList();
+});
+
+try {
+  for (;;) {
+    const answer = await ask('list');
+    songs = answer.songs;
+    if (!answer.left) break;
+    view.replaceChildren(make('p', { className: 'quiet' }, `Reading your music for the first time: ${songs.length} of ${songs.length + answer.left} songs…`));
+  }
+  showList();
+} catch (error) {
+  view.replaceChildren(make('p', { className: 'problem' }, error.message));
+}

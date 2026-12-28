@@ -55,6 +55,10 @@ Albums with neither show their initials, and the scan lists them. To add or chan
 
 Shrinking pictures needs PHP's GD extension. Without it, pictures keep their full size and any over 2 MB are skipped.
 
+## Editing tags
+
+The tag editor in `editor/` changes the tags and album art of MP3s on the server, and can look them up. It's a separate, password-protected website. [Its own guide](editor/README.md) explains how to set it up.
+
 ## How storing works
 
 Every song stored on the device is either **cached** or **saved**. Both play offline and count towards the limit.
@@ -88,3 +92,5 @@ Added songs live in that one browser. Use Export and Import in Settings to move 
 | `src/main.ts` | The interface |
 | `src/sw.js` | Opening the app offline |
 | `public/scan.php` | The server's music scan |
+| `public/tags.php` | Reading tags, for the scan and the tag editor |
+| `editor/` | The tag editor, which isn't part of the player's build |
